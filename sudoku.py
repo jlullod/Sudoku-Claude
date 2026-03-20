@@ -1,0 +1,510 @@
+import tkinter as tk
+from tkinter import messagebox
+import random
+import time
+import copy
+
+# ─── Sudoku Logic ─────────────────────────────────────────────────────────────
+
+def is_valid(grid, row, col, num):
+    if num in grid[row]:
+        return False
+    if num in [grid[r][col] for r in range(9)]:
+        return False
+    br, bc = (row // 3) * 3, (col // 3) * 3
+    for r in range(br, br + 3):
+        for c in range(bc, bc + 3):
+            if grid[r][c] == num:
+                return False
+    return True
+
+def fill_grid(grid):
+    for r in range(9):
+        for c in range(9):
+            if grid[r][c] == 0:
+                nums = list(range(1, 10))
+                random.shuffle(nums)
+                for n in nums:
+                    if is_valid(grid, r, c, n):
+                        grid[r][c] = n
+                        if fill_grid(grid):
+                            return True
+                        grid[r][c] = 0
+                return False
+    return True
+
+def solve_grid(grid):
+    for r in range(9):
+        for c in range(9):
+            if grid[r][c] == 0:
+                for n in range(1, 10):
+                    if is_valid(grid, r, c, n):
+                        grid[r][c] = n
+                        if solve_grid(grid):
+                            return True
+                        grid[r][c] = 0
+                return False
+    return True
+
+def count_solutions(grid, limit=2):
+    count = [0]
+    def _solve(g):
+        for r in range(9):
+            for c in range(9):
+                if g[r][c] == 0:
+                    for n in range(1, 10):
+                        if is_valid(g, r, c, n):
+                            g[r][c] = n
+                            _solve(g)
+                            g[r][c] = 0
+                            if count[0] >= limit:
+                                return
+                    return
+        count[0] += 1
+    _solve([row[:] for row in grid])
+    return count[0]
+
+def make_puzzle(difficulty):
+    """Generate a full solution, then remove cells."""
+    removes = {"Easy": 36, "Medium": 46, "Hard": 52, "Expert": 58}
+    grid = [[0] * 9 for _ in range(9)]
+    fill_grid(grid)
+    solution = [row[:] for row in grid]
+
+    cells = list(range(81))
+    random.shuffle(cells)
+    removed = 0
+    target = removes[difficulty]
+
+    for idx in cells:
+        if removed >= target:
+            break
+        r, c = idx // 9, idx % 9
+        backup = grid[r][c]
+        grid[r][c] = 0
+        if count_solutions(grid) == 1:
+            removed += 1
+        else:
+            grid[r][c] = backup
+
+    return grid, solution
+
+
+# ─── App ──────────────────────────────────────────────────────────────────────
+
+CELL = 56          # cell pixel size
+GAP = 1            # thin gap
+THICK = 3          # thick box border
+PAD = 8            # padding around grid
+
+BG        = "#1a1a2e"
+GRID_BG   = "#16213e"
+CELL_BG   = "#1a1a2e"
+SEL_BG    = "#0f3460"
+HIGH_BG   = "#1e3a5f"
+SAME_BG   = "#1e3a5f"
+GIVEN_FG  = "#e2b96f"
+USER_FG   = "#a8d8ea"
+ERROR_FG  = "#ff6b6b"
+ERROR_BG  = "#3a1a1a"
+NOTES_FG  = "#7a9abf"
+ACCENT    = "#e2b96f"
+BTN_BG    = "#e2b96f"
+BTN_FG    = "#1a1a2e"
+SEC_BG    = "#16213e"
+SEC_FG    = "#a8d8ea"
+
+
+class SudokuApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Sudoku")
+        self.resizable(False, False)
+        self.configure(bg=BG)
+
+        # State
+        self.puzzle        = [[0]*9 for _ in range(9)]
+        self.solution      = [[0]*9 for _ in range(9)]
+        self.board         = [[0]*9 for _ in range(9)]
+        self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
+        self.center_marks  = [[set() for _ in range(9)] for _ in range(9)]
+        self.selected      = None
+        self.input_mode    = "normal"   # "normal" | "corner" | "center"
+        self.timer_sec     = 0
+        self._timer_job    = None
+
+        self._build_ui()
+        self.new_game()
+
+    # ─── UI Construction ───────────────────────────────────────────────────
+
+    def _build_ui(self):
+        outer = tk.Frame(self, bg=BG, padx=20, pady=16)
+        outer.pack()
+
+        # Title
+        tk.Label(outer, text="S U D O K U", bg=BG, fg=ACCENT,
+                 font=("Segoe UI", 22, "bold")).pack()
+
+        # Top bar
+        topbar = tk.Frame(outer, bg=BG)
+        topbar.pack(pady=(8, 12))
+
+        self.timer_lbl = tk.Label(topbar, text="0:00", bg=BG, fg="#a8d8ea",
+                                  font=("Segoe UI", 14, "bold"), width=5)
+        self.timer_lbl.pack(side=tk.LEFT, padx=6)
+
+        self.diff_var = tk.StringVar(value="Medium")
+        diff_menu = tk.OptionMenu(topbar, self.diff_var, "Easy", "Medium", "Hard", "Expert")
+        diff_menu.config(bg=GRID_BG, fg="#e0e0e0", activebackground=SEL_BG,
+                         activeforeground="#e0e0e0", highlightthickness=0,
+                         font=("Segoe UI", 10), relief="flat", bd=0)
+        diff_menu["menu"].config(bg=GRID_BG, fg="#e0e0e0", activebackground=SEL_BG)
+        diff_menu.pack(side=tk.LEFT, padx=6)
+
+        for text, cmd in [("New Game", self.new_game),
+                          ("Check",    self.check_solution),
+                          ("Solve",    self.solve_puzzle)]:
+            is_sec = text != "New Game"
+            tk.Button(topbar, text=text, command=cmd,
+                      bg=SEC_BG if is_sec else BTN_BG,
+                      fg=SEC_FG if is_sec else BTN_FG,
+                      activebackground=HIGH_BG if is_sec else "#f0c97a",
+                      font=("Segoe UI", 10, "bold"),
+                      relief="flat", padx=12, pady=4, cursor="hand2"
+                      ).pack(side=tk.LEFT, padx=4)
+
+        # Grid canvas
+        size = CELL * 9 + GAP * 8 + THICK * 2 + PAD * 2
+        self.canvas = tk.Canvas(outer, width=size, height=size,
+                                bg=GRID_BG, highlightthickness=2,
+                                highlightbackground=ACCENT)
+        self.canvas.pack()
+        self.canvas.bind("<Button-1>", self._on_click)
+        self.bind("<KeyPress>", self._on_key)
+
+        # Numpad
+        numpad = tk.Frame(outer, bg=BG)
+        numpad.pack(pady=(12, 0))
+        for n in range(1, 10):
+            tk.Button(numpad, text=str(n), width=4, height=2,
+                      command=lambda x=n: self.input_number(x),
+                      bg=GRID_BG, fg="#e0e0e0",
+                      activebackground=SEL_BG, activeforeground="#e0e0e0",
+                      font=("Segoe UI", 12, "bold"),
+                      relief="flat", cursor="hand2"
+                      ).grid(row=0, column=n-1, padx=2, pady=2)
+
+        tk.Button(numpad, text="Erase", width=4, height=2,
+                  command=lambda: self.input_number(0),
+                  bg=GRID_BG, fg="#ff9999",
+                  activebackground=SEL_BG, font=("Segoe UI", 9, "bold"),
+                  relief="flat", cursor="hand2"
+                  ).grid(row=1, column=0, columnspan=2, padx=2, pady=2, sticky="ew")
+
+        # Corner mark button (Snyder notation) — keyboard shortcut C
+        self.corner_btn = tk.Button(numpad, text="Corner [C]", width=7, height=2,
+                                    command=lambda: self.set_mode("corner"),
+                                    bg=GRID_BG, fg=SEC_FG,
+                                    activebackground=SEL_BG, font=("Segoe UI", 9, "bold"),
+                                    relief="flat", cursor="hand2")
+        self.corner_btn.grid(row=1, column=2, columnspan=3, padx=2, pady=2, sticky="ew")
+
+        # Center mark button — keyboard shortcut M
+        self.center_btn = tk.Button(numpad, text="Center [M]", width=7, height=2,
+                                    command=lambda: self.set_mode("center"),
+                                    bg=GRID_BG, fg=SEC_FG,
+                                    activebackground=SEL_BG, font=("Segoe UI", 9, "bold"),
+                                    relief="flat", cursor="hand2")
+        self.center_btn.grid(row=1, column=5, columnspan=3, padx=2, pady=2, sticky="ew")
+
+        # Status bar
+        self.status_lbl = tk.Label(outer, text="", bg=BG, fg=SEC_FG,
+                                   font=("Segoe UI", 10))
+        self.status_lbl.pack(pady=(8, 0))
+
+    # ─── Cell geometry ─────────────────────────────────────────────────────
+
+    def _cell_rect(self, r, c):
+        """Return (x0, y0, x1, y1) pixel coords of a cell."""
+        x = PAD + c * (CELL + GAP) + (c // 3) * (THICK - GAP)
+        y = PAD + r * (CELL + GAP) + (r // 3) * (THICK - GAP)
+        return x, y, x + CELL, y + CELL
+
+    def _click_to_cell(self, px, py):
+        for r in range(9):
+            for c in range(9):
+                x0, y0, x1, y1 = self._cell_rect(r, c)
+                if x0 <= px <= x1 and y0 <= py <= y1:
+                    return r, c
+        return None, None
+
+    # ─── Drawing ───────────────────────────────────────────────────────────
+
+    def _redraw(self):
+        self.canvas.delete("all")
+
+        # Draw box borders
+        for box_r in range(3):
+            for box_c in range(3):
+                r0, c0 = box_r * 3, box_c * 3
+                r1, c1 = r0 + 2, c0 + 2
+                bx0, by0, _, _ = self._cell_rect(r0, c0)
+                _, _, bx1, by1 = self._cell_rect(r1, c1)
+                self.canvas.create_rectangle(
+                    bx0 - THICK, by0 - THICK, bx1 + THICK, by1 + THICK,
+                    outline=ACCENT, width=2
+                )
+
+        sel = self.selected
+        sel_val = self.board[sel[0]][sel[1]] if sel else 0
+
+        for r in range(9):
+            for c in range(9):
+                x0, y0, x1, y1 = self._cell_rect(r, c)
+                val = self.board[r][c]
+
+                # Background
+                if sel and r == sel[0] and c == sel[1]:
+                    bg = SEL_BG
+                elif sel and self._is_highlighted(r, c):
+                    bg = HIGH_BG
+                else:
+                    bg = CELL_BG
+
+                # Same-number highlight
+                if sel_val and val == sel_val and not (sel and r == sel[0] and c == sel[1]):
+                    bg = SAME_BG
+
+                # Error
+                is_error = (self.puzzle[r][c] == 0 and val != 0
+                            and val != self.solution[r][c])
+                if is_error:
+                    bg = ERROR_BG
+
+                self.canvas.create_rectangle(x0, y0, x1, y1,
+                                             fill=bg, outline="", width=0)
+
+                # Content
+                cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+
+                if val != 0:
+                    fg = ERROR_FG if is_error else (GIVEN_FG if self.puzzle[r][c] else USER_FG)
+                    self.canvas.create_text(cx, cy, text=str(val),
+                                            fill=fg, font=("Segoe UI", 18, "bold"))
+                else:
+                    self._draw_corner_marks(r, c, x0, y0, x1, y1)
+                    self._draw_center_marks(r, c, cx, cy)
+
+        # Draw thin grid lines
+        for r in range(9):
+            for c in range(9):
+                x0, y0, x1, y1 = self._cell_rect(r, c)
+                self.canvas.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1,
+                                             outline="#0f3460", width=1)
+
+    def _draw_corner_marks(self, r, c, x0, y0, x1, y1):
+        """Corner (Snyder) marks: each digit occupies its fixed position in the cell's
+        3x3 sub-grid. Digit N sits at row (N-1)//3, col (N-1)%3 within the cell."""
+        marks = self.corner_marks[r][c]
+        if not marks:
+            return
+        sub_w = (x1 - x0) / 3
+        sub_h = (y1 - y0) / 3
+        for n in range(1, 10):
+            if n not in marks:
+                continue
+            gr, gc = (n - 1) // 3, (n - 1) % 3
+            nx = x0 + gc * sub_w + sub_w / 2
+            ny = y0 + gr * sub_h + sub_h / 2
+            self.canvas.create_text(
+                nx, ny, text=str(n),
+                fill="#e2b96f", font=("Segoe UI", 8, "bold"))
+
+    def _draw_center_marks(self, r, c, cx, cy):
+        """Center marks: all digits packed together in the middle of the cell."""
+        marks = self.center_marks[r][c]
+        if not marks:
+            return
+        sorted_nums = sorted(marks)
+        text = "".join(str(n) for n in sorted_nums)
+        # Split into at most two rows if long
+        if len(text) <= 5:
+            self.canvas.create_text(
+                cx, cy, text=text,
+                fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
+        else:
+            mid = (len(text) + 1) // 2
+            self.canvas.create_text(
+                cx, cy - 6, text=text[:mid],
+                fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
+            self.canvas.create_text(
+                cx, cy + 6, text=text[mid:],
+                fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
+
+    def _is_highlighted(self, r, c):
+        if not self.selected:
+            return False
+        sr, sc = self.selected
+        return (r == sr or c == sc or
+                (r // 3 == sr // 3 and c // 3 == sc // 3))
+
+    # ─── Game logic ────────────────────────────────────────────────────────
+
+    def new_game(self):
+        self.status_lbl.config(text="Generating puzzle…")
+        self.update()
+        diff = self.diff_var.get()
+        self.puzzle, self.solution = make_puzzle(diff)
+        self.board         = [row[:] for row in self.puzzle]
+        self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
+        self.center_marks  = [[set() for _ in range(9)] for _ in range(9)]
+        self.selected      = None
+        self.set_mode("normal", redraw=False)
+        self._reset_timer()
+        self.status_lbl.config(text="")
+        self._redraw()
+
+    def input_number(self, n):
+        if not self.selected:
+            return
+        r, c = self.selected
+        if self.puzzle[r][c] != 0:
+            return
+        if n == 0:
+            # Erase: clear digit and all marks on this cell
+            self.board[r][c] = 0
+            self.corner_marks[r][c].clear()
+            self.center_marks[r][c].clear()
+        elif self.input_mode == "corner":
+            if self.board[r][c] != 0:
+                return
+            self.corner_marks[r][c].symmetric_difference_update({n})
+        elif self.input_mode == "center":
+            if self.board[r][c] != 0:
+                return
+            self.center_marks[r][c].symmetric_difference_update({n})
+        else:
+            self.board[r][c] = n
+            self.corner_marks[r][c].clear()
+            self.center_marks[r][c].clear()
+            self._clear_related_marks(r, c, n)
+        self._redraw()
+        self._check_win()
+
+    def _clear_related_marks(self, row, col, num):
+        """When a digit is placed, remove that digit's pencil marks in its row/col/box."""
+        br, bc = (row // 3) * 3, (col // 3) * 3
+        for i in range(9):
+            self.corner_marks[row][i].discard(num)
+            self.center_marks[row][i].discard(num)
+            self.corner_marks[i][col].discard(num)
+            self.center_marks[i][col].discard(num)
+        for r in range(br, br + 3):
+            for c in range(bc, bc + 3):
+                self.corner_marks[r][c].discard(num)
+                self.center_marks[r][c].discard(num)
+
+    def set_mode(self, mode, redraw=True):
+        """Switch input mode: 'normal', 'corner', or 'center'."""
+        # Toggle off if already active
+        if self.input_mode == mode and mode != "normal":
+            mode = "normal"
+        self.input_mode = mode
+        # Update button appearances
+        active_bg   = "#1e3a5f"
+        inactive_bg = GRID_BG
+        corner_active = (mode == "corner")
+        center_active = (mode == "center")
+        self.corner_btn.config(
+            bg=active_bg if corner_active else inactive_bg,
+            fg=ACCENT    if corner_active else SEC_FG)
+        self.center_btn.config(
+            bg=active_bg if center_active else inactive_bg,
+            fg=ACCENT    if center_active else SEC_FG)
+        if redraw:
+            self._redraw()
+
+    def check_solution(self):
+        has_errors = False
+        is_complete = True
+        for r in range(9):
+            for c in range(9):
+                v = self.board[r][c]
+                if v == 0:
+                    is_complete = False
+                elif self.puzzle[r][c] == 0 and v != self.solution[r][c]:
+                    has_errors = True
+        if has_errors:
+            self.status_lbl.config(text="There are some errors — keep trying!", fg="#ff9999")
+        elif not is_complete:
+            self.status_lbl.config(text="No errors so far — keep going!", fg=SEC_FG)
+        else:
+            self._check_win()
+
+    def solve_puzzle(self):
+        for r in range(9):
+            for c in range(9):
+                self.board[r][c] = self.solution[r][c]
+        if self._timer_job:
+            self.after_cancel(self._timer_job)
+        self.status_lbl.config(text="Puzzle solved automatically.", fg=SEC_FG)
+        self._redraw()
+
+    def _check_win(self):
+        for r in range(9):
+            for c in range(9):
+                if self.board[r][c] != self.solution[r][c]:
+                    return
+        if self._timer_job:
+            self.after_cancel(self._timer_job)
+        m, s = divmod(self.timer_sec, 60)
+        time_str = f"{m}m {s}s" if m else f"{s}s"
+        messagebox.showinfo("Congratulations!",
+                            f"You solved the puzzle!\n\nTime: {time_str}")
+
+    # ─── Timer ─────────────────────────────────────────────────────────────
+
+    def _reset_timer(self):
+        if self._timer_job:
+            self.after_cancel(self._timer_job)
+        self.timer_sec = 0
+        self._update_timer()
+
+    def _update_timer(self):
+        m, s = divmod(self.timer_sec, 60)
+        self.timer_lbl.config(text=f"{m}:{s:02d}")
+        self.timer_sec += 1
+        self._timer_job = self.after(1000, self._update_timer)
+
+    # ─── Events ────────────────────────────────────────────────────────────
+
+    def _on_click(self, event):
+        r, c = self._click_to_cell(event.x, event.y)
+        if r is not None:
+            self.selected = (r, c)
+            self._redraw()
+            self.focus_set()
+
+    def _on_key(self, event):
+        key = event.keysym
+        if key in "123456789":
+            self.input_number(int(key))
+        elif key in ("0", "BackSpace", "Delete"):
+            self.input_number(0)
+        elif key.lower() == "c":
+            self.set_mode("corner")
+        elif key.lower() == "m":
+            self.set_mode("center")
+        elif self.selected:
+            r, c = self.selected
+            if key == "Up"    and r > 0: self.selected = (r - 1, c)
+            elif key == "Down"  and r < 8: self.selected = (r + 1, c)
+            elif key == "Left"  and c > 0: self.selected = (r, c - 1)
+            elif key == "Right" and c < 8: self.selected = (r, c + 1)
+            self._redraw()
+
+
+if __name__ == "__main__":
+    app = SudokuApp()
+    app.mainloop()
