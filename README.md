@@ -17,8 +17,6 @@ Sudoku is a logic-based, combinatorial number placement puzzle. The objective of
 
 ## Features
 - **Level of Difficulty**: Puzzles can range from easy to difficult, providing challenges for players of all skill levels.
-- **Auto-Solving**: Features that allow the system to suggest the next number or to solve the entire puzzle automatically.
-- **Hints**: Ability for users to request hints if they get stuck.
 
 ## Installation
 To run the Sudoku game locally:
