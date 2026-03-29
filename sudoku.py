@@ -100,7 +100,7 @@ PAD = 8            # padding around grid
 BG        = "#1a1a2e"
 GRID_BG   = "#16213e"
 CELL_BG   = "#1a1a2e"
-SEL_BG    = "#0f3460"
+SEL_BG    = "#1a5cb8"
 HIGH_BG   = "#1e3a5f"
 SAME_BG   = "#1e3a5f"
 GIVEN_FG  = "#e2b96f"
@@ -128,10 +128,16 @@ class SudokuApp(tk.Tk):
         self.board         = [[0]*9 for _ in range(9)]
         self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
         self.center_marks  = [[set() for _ in range(9)] for _ in range(9)]
-        self.selected      = None
+        self.selected      = set()  # Set of (r, c) tuples
+        self.last_selected = None   # For shift-click range selection
         self.input_mode    = "normal"   # "normal" | "corner" | "center"
-        self.timer_sec     = 0
-        self._timer_job    = None
+        self.timer_sec       = 0
+        self._timer_job      = None
+        self.undo_stack      = []
+        self.redo_stack      = []
+        self._drag_active    = False
+        self._drag_additive  = False
+        self._drag_last_cell = None
 
         self._build_ui()
         self.new_game()
@@ -181,19 +187,23 @@ class SudokuApp(tk.Tk):
                                 highlightbackground=ACCENT)
         self.canvas.pack()
         self.canvas.bind("<Button-1>", self._on_click)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
         self.bind("<KeyPress>", self._on_key)
+        self._drag_active = False
 
         # Numpad
         numpad = tk.Frame(outer, bg=BG)
         numpad.pack(pady=(12, 0))
+        self.num_btns = {}
         for n in range(1, 10):
-            tk.Button(numpad, text=str(n), width=4, height=2,
-                      command=lambda x=n: self.input_number(x),
-                      bg=GRID_BG, fg="#e0e0e0",
-                      activebackground=SEL_BG, activeforeground="#e0e0e0",
-                      font=("Segoe UI", 12, "bold"),
-                      relief="flat", cursor="hand2"
-                      ).grid(row=0, column=n-1, padx=2, pady=2)
+            btn = tk.Button(numpad, text=str(n), width=4, height=2,
+                            command=lambda x=n: self.input_number(x),
+                            bg=GRID_BG, fg="#e0e0e0",
+                            activebackground=SEL_BG, activeforeground="#e0e0e0",
+                            font=("Segoe UI", 12, "bold"),
+                            relief="flat", cursor="hand2")
+            btn.grid(row=0, column=n-1, padx=2, pady=2)
+            self.num_btns[n] = btn
 
         tk.Button(numpad, text="Erase", width=4, height=2,
                   command=lambda: self.input_number(0),
@@ -222,6 +232,24 @@ class SudokuApp(tk.Tk):
         self.status_lbl = tk.Label(outer, text="", bg=BG, fg=SEC_FG,
                                    font=("Segoe UI", 10))
         self.status_lbl.pack(pady=(8, 0))
+
+        # Undo / Redo buttons
+        undo_bar = tk.Frame(outer, bg=BG)
+        undo_bar.pack(pady=(6, 4))
+        self.undo_btn = tk.Button(undo_bar, text="⟵ Undo", width=8, height=1,
+                                  command=self.undo,
+                                  bg=GRID_BG, fg=SEC_FG,
+                                  activebackground=SEL_BG, activeforeground="#e0e0e0",
+                                  font=("Segoe UI", 10, "bold"),
+                                  relief="flat", cursor="hand2")
+        self.undo_btn.pack(side=tk.LEFT, padx=6)
+        self.redo_btn = tk.Button(undo_bar, text="Redo ⟶", width=8, height=1,
+                                  command=self.redo,
+                                  bg=GRID_BG, fg=SEC_FG,
+                                  activebackground=SEL_BG, activeforeground="#e0e0e0",
+                                  font=("Segoe UI", 10, "bold"),
+                                  relief="flat", cursor="hand2")
+        self.redo_btn.pack(side=tk.LEFT, padx=6)
 
     # ─── Cell geometry ─────────────────────────────────────────────────────
 
@@ -256,8 +284,8 @@ class SudokuApp(tk.Tk):
                     outline=ACCENT, width=2
                 )
 
-        sel = self.selected
-        sel_val = self.board[sel[0]][sel[1]] if sel else 0
+        sel_vals = [self.board[r][c] for r, c in self.selected if self.board[r][c] != 0]
+        sel_val = sel_vals[0] if sel_vals else 0
 
         for r in range(9):
             for c in range(9):
@@ -265,15 +293,16 @@ class SudokuApp(tk.Tk):
                 val = self.board[r][c]
 
                 # Background
-                if sel and r == sel[0] and c == sel[1]:
+                is_selected = (r, c) in self.selected
+                if is_selected:
                     bg = SEL_BG
-                elif sel and self._is_highlighted(r, c):
+                elif self.selected and self._is_highlighted(r, c):
                     bg = HIGH_BG
                 else:
                     bg = CELL_BG
 
                 # Same-number highlight
-                if sel_val and val == sel_val and not (sel and r == sel[0] and c == sel[1]):
+                if sel_val and val == sel_val and not is_selected:
                     bg = SAME_BG
 
                 # Error
@@ -284,6 +313,9 @@ class SudokuApp(tk.Tk):
 
                 self.canvas.create_rectangle(x0, y0, x1, y1,
                                              fill=bg, outline="", width=0)
+                if is_selected:
+                    self.canvas.create_rectangle(x0 + 1, y0 + 1, x1 - 1, y1 - 1,
+                                                 fill="", outline="#5ba3f5", width=2)
 
                 # Content
                 cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
@@ -294,7 +326,7 @@ class SudokuApp(tk.Tk):
                                             fill=fg, font=("Segoe UI", 18, "bold"))
                 else:
                     self._draw_corner_marks(r, c, x0, y0, x1, y1)
-                    self._draw_center_marks(r, c, cx, cy)
+                    self._draw_center_marks(r, c, x0, y0, x1, y1)
 
         # Draw thin grid lines
         for r in range(9):
@@ -305,12 +337,17 @@ class SudokuApp(tk.Tk):
 
     def _draw_corner_marks(self, r, c, x0, y0, x1, y1):
         """Corner (Snyder) marks: each digit occupies its fixed position in the cell's
-        3x3 sub-grid. Digit N sits at row (N-1)//3, col (N-1)%3 within the cell."""
+        3x3 sub-grid. When center marks are also present the 3 rows are compressed
+        into the top 58% of the cell so they don't overlap."""
         marks = self.corner_marks[r][c]
         if not marks:
             return
+        has_center = bool(self.center_marks[r][c])
         sub_w = (x1 - x0) / 3
-        sub_h = (y1 - y0) / 3
+        cell_h = y1 - y0
+        available_h = cell_h * 0.58 if has_center else cell_h
+        sub_h = available_h / 3
+        font_size = 7 if has_center else 8
         for n in range(1, 10):
             if n not in marks:
                 continue
@@ -319,16 +356,22 @@ class SudokuApp(tk.Tk):
             ny = y0 + gr * sub_h + sub_h / 2
             self.canvas.create_text(
                 nx, ny, text=str(n),
-                fill="#e2b96f", font=("Segoe UI", 8, "bold"))
+                fill="#e2b96f", font=("Segoe UI", font_size, "bold"))
 
-    def _draw_center_marks(self, r, c, cx, cy):
-        """Center marks: all digits packed together in the middle of the cell."""
+    def _draw_center_marks(self, r, c, x0, y0, x1, y1):
+        """Center marks: all digits packed together in the middle of the cell.
+        When corner marks are also present they shift to the lower portion."""
         marks = self.center_marks[r][c]
         if not marks:
             return
+        has_corner = bool(self.corner_marks[r][c])
+        cx = (x0 + x1) // 2
+        cell_h = y1 - y0
+        # Shift center-mark anchor down when sharing the cell with corner marks
+        cy = int(y0 + cell_h * (0.78 if has_corner else 0.5))
         sorted_nums = sorted(marks)
         text = "".join(str(n) for n in sorted_nums)
-        # Split into at most two rows if long
+        row_gap = 6 if not has_corner else 5
         if len(text) <= 5:
             self.canvas.create_text(
                 cx, cy, text=text,
@@ -336,18 +379,20 @@ class SudokuApp(tk.Tk):
         else:
             mid = (len(text) + 1) // 2
             self.canvas.create_text(
-                cx, cy - 6, text=text[:mid],
+                cx, cy - row_gap, text=text[:mid],
                 fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
             self.canvas.create_text(
-                cx, cy + 6, text=text[mid:],
+                cx, cy + row_gap, text=text[mid:],
                 fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
 
     def _is_highlighted(self, r, c):
         if not self.selected:
             return False
-        sr, sc = self.selected
-        return (r == sr or c == sc or
-                (r // 3 == sr // 3 and c // 3 == sc // 3))
+        for sr, sc in self.selected:
+            if (r == sr or c == sc or
+                (r // 3 == sr // 3 and c // 3 == sc // 3)):
+                return True
+        return False
 
     # ─── Game logic ────────────────────────────────────────────────────────
 
@@ -359,36 +404,89 @@ class SudokuApp(tk.Tk):
         self.board         = [row[:] for row in self.puzzle]
         self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
         self.center_marks  = [[set() for _ in range(9)] for _ in range(9)]
-        self.selected      = None
+        self.selected      = set()
+        self.last_selected = None
+        self.undo_stack    = []
+        self.redo_stack    = []
         self.set_mode("normal", redraw=False)
         self._reset_timer()
         self.status_lbl.config(text="")
+        self._update_num_btns()
+        self._redraw()
+
+    def _update_num_btns(self):
+        """Gray out numpad buttons for digits already placed 9 times."""
+        counts = {n: 0 for n in range(1, 10)}
+        for row in self.board:
+            for val in row:
+                if val in counts:
+                    counts[val] += 1
+        for n, btn in self.num_btns.items():
+            if counts[n] >= 9:
+                btn.config(fg="#555577", activeforeground="#555577", cursor="")
+            else:
+                btn.config(fg="#e0e0e0", activeforeground="#e0e0e0", cursor="hand2")
+
+    def _snapshot(self):
+        """Push current board/marks state onto the undo stack."""
+        self.undo_stack.append((
+            copy.deepcopy(self.board),
+            copy.deepcopy(self.corner_marks),
+            copy.deepcopy(self.center_marks),
+        ))
+        self.redo_stack.clear()
+
+    def undo(self):
+        if not self.undo_stack:
+            return
+        self.redo_stack.append((
+            copy.deepcopy(self.board),
+            copy.deepcopy(self.corner_marks),
+            copy.deepcopy(self.center_marks),
+        ))
+        self.board, self.corner_marks, self.center_marks = self.undo_stack.pop()
+        self._update_num_btns()
+        self._redraw()
+
+    def redo(self):
+        if not self.redo_stack:
+            return
+        self.undo_stack.append((
+            copy.deepcopy(self.board),
+            copy.deepcopy(self.corner_marks),
+            copy.deepcopy(self.center_marks),
+        ))
+        self.board, self.corner_marks, self.center_marks = self.redo_stack.pop()
+        self._update_num_btns()
         self._redraw()
 
     def input_number(self, n):
         if not self.selected:
             return
-        r, c = self.selected
-        if self.puzzle[r][c] != 0:
-            return
-        if n == 0:
-            # Erase: clear digit and all marks on this cell
-            self.board[r][c] = 0
-            self.corner_marks[r][c].clear()
-            self.center_marks[r][c].clear()
-        elif self.input_mode == "corner":
-            if self.board[r][c] != 0:
-                return
-            self.corner_marks[r][c].symmetric_difference_update({n})
-        elif self.input_mode == "center":
-            if self.board[r][c] != 0:
-                return
-            self.center_marks[r][c].symmetric_difference_update({n})
-        else:
-            self.board[r][c] = n
-            self.corner_marks[r][c].clear()
-            self.center_marks[r][c].clear()
-            self._clear_related_marks(r, c, n)
+        self._snapshot()
+
+        for r, c in self.selected:
+            if self.puzzle[r][c] != 0:
+                continue
+            if n == 0:
+                # Erase: clear digit and all marks on this cell
+                self.board[r][c] = 0
+                self.corner_marks[r][c].clear()
+                self.center_marks[r][c].clear()
+            elif self.input_mode == "corner":
+                if self.board[r][c] != 0:
+                    continue
+                self.corner_marks[r][c].symmetric_difference_update({n})
+            elif self.input_mode == "center":
+                if self.board[r][c] != 0:
+                    continue
+                self.center_marks[r][c].symmetric_difference_update({n})
+            else:
+                self.board[r][c] = n
+                self.corner_marks[r][c].clear()
+                self.center_marks[r][c].clear()
+                self._clear_related_marks(r, c, n)
+        self._update_num_btns()
         self._redraw()
         self._check_win()
 
@@ -449,6 +547,7 @@ class SudokuApp(tk.Tk):
         if self._timer_job:
             self.after_cancel(self._timer_job)
         self.status_lbl.config(text="Puzzle solved automatically.", fg=SEC_FG)
+        self._update_num_btns()
         self._redraw()
 
     def _check_win(self):
@@ -481,13 +580,87 @@ class SudokuApp(tk.Tk):
 
     def _on_click(self, event):
         r, c = self._click_to_cell(event.x, event.y)
-        if r is not None:
-            self.selected = (r, c)
-            self._redraw()
-            self.focus_set()
+        if r is None:
+            self._drag_active = False
+            return
+
+        cell = (r, c)
+        is_ctrl  = event.state & 0x4
+        is_shift = event.state & 0x1
+
+        if is_shift and self.last_selected:
+            # Shift+click: rectangular range selection
+            self._drag_active = False
+            self.selected.clear()
+            start_r = min(self.last_selected[0], r)
+            end_r   = max(self.last_selected[0], r)
+            start_c = min(self.last_selected[1], c)
+            end_c   = max(self.last_selected[1], c)
+            for row in range(start_r, end_r + 1):
+                for col in range(start_c, end_c + 1):
+                    self.selected.add((row, col))
+        elif is_ctrl:
+            # Ctrl+click: toggle cell, keep rest; drag will ADD more
+            self._drag_active = True
+            self._drag_additive = True
+            if cell in self.selected:
+                self.selected.remove(cell)
+            else:
+                self.selected.add(cell)
+        else:
+            # Plain click: start fresh drag selection
+            self._drag_active = True
+            self._drag_additive = False
+            self.selected.clear()
+            self.selected.add(cell)
+
+        self._drag_last_cell = cell
+        self.last_selected   = cell
+        self._redraw()
+        self.focus_set()
+
+    def _on_drag(self, event):
+        if not self._drag_active:
+            return
+        r, c = self._click_to_cell(event.x, event.y)
+        if r is None:
+            return
+        cell = (r, c)
+        if cell == self._drag_last_cell:
+            return
+        if not self._drag_additive:
+            # Plain drag: clear and re-select a rectangle from last_selected to here
+            if self.last_selected:
+                self.selected.clear()
+                start_r = min(self.last_selected[0], r)
+                end_r   = max(self.last_selected[0], r)
+                start_c = min(self.last_selected[1], c)
+                end_c   = max(self.last_selected[1], c)
+                for row in range(start_r, end_r + 1):
+                    for col in range(start_c, end_c + 1):
+                        self.selected.add((row, col))
+        else:
+            # Ctrl+drag: keep adding cells
+            self.selected.add(cell)
+        self._drag_last_cell = cell
+        self._redraw()
+
+    def _simulate_click(self, r, c):
+        """Simulate clicking on a cell for keyboard navigation."""
+        cell = (r, c)
+        self.selected.clear()
+        self.selected.add(cell)
+        self.last_selected = cell
 
     def _on_key(self, event):
         key = event.keysym
+        ctrl = event.state & 0x4
+        if ctrl and key.lower() == "z":
+            self.undo()
+            return
+        if ctrl and key.lower() == "y":
+            self.redo()
+            return
         if key in "123456789":
             self.input_number(int(key))
         elif key in ("0", "BackSpace", "Delete"):
@@ -496,12 +669,20 @@ class SudokuApp(tk.Tk):
             self.set_mode("corner")
         elif key.lower() == "m":
             self.set_mode("center")
-        elif self.selected:
-            r, c = self.selected
-            if key == "Up"    and r > 0: self.selected = (r - 1, c)
-            elif key == "Down"  and r < 8: self.selected = (r + 1, c)
-            elif key == "Left"  and c > 0: self.selected = (r, c - 1)
-            elif key == "Right" and c < 8: self.selected = (r, c + 1)
+        elif self.last_selected:
+            r, c = self.last_selected
+            if key == "Up"    and r > 0: 
+                new_r, new_c = r - 1, c
+                self._simulate_click(new_r, new_c)
+            elif key == "Down"  and r < 8: 
+                new_r, new_c = r + 1, c
+                self._simulate_click(new_r, new_c)
+            elif key == "Left"  and c > 0: 
+                new_r, new_c = r, c - 1
+                self._simulate_click(new_r, new_c)
+            elif key == "Right" and c < 8: 
+                new_r, new_c = r, c + 1
+                self._simulate_click(new_r, new_c)
             self._redraw()
 
 
