@@ -18,6 +18,14 @@ Sudoku is a logic-based, combinatorial number placement puzzle. The objective of
 ## Features
 - **Level of Difficulty**: Puzzles can range from easy to difficult, providing challenges for players of all skill levels.
 
+## Coloring
+- Select one or more cells, using the existing click, drag, Ctrl-click or Shift-click controls.
+- Choose **Cell** in the Color menu and click one of the six color buttons to shade the selected cells.
+- Choose **Candidate**, select a digit (1–9), and click a color to annotate that digit wherever it is already pencil-marked in the selected cells. Corner and center marks for the same digit share its color.
+- **Clear** removes the selected cell or candidate annotation; **Clear all** removes every color annotation without changing numbers or pencil marks.
+- Undo and Redo include coloring actions. Candidate colors disappear when the corresponding marks are eliminated; cell colors remain until cleared or a new game begins.
+- A new game resets all colors.
+
 ## Installation
 To run the Sudoku game locally:
 1. Clone the repository:

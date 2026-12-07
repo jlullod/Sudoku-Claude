@@ -113,6 +113,16 @@ BTN_BG    = "#e2b96f"
 BTN_FG    = "#1a1a2e"
 SEC_BG    = "#16213e"
 SEC_FG    = "#a8d8ea"
+# Annotation colors: dark cell backgrounds and matching bright pencil marks.
+ANNOTATION_COLORS = {
+    "Green":  ("#285345", "#94e2b5"),
+    "Blue":   ("#284b70", "#9bcfff"),
+    "Yellow": ("#5c4b25", "#ffe08a"),
+    "Pink":   ("#623e56", "#ffb3d9"),
+    "Purple": ("#4e406a", "#d6baff"),
+    "Orange": ("#68422d", "#ffb486"),
+}
+
 
 
 class SudokuApp(tk.Tk):
@@ -128,6 +138,7 @@ class SudokuApp(tk.Tk):
         self.board         = [[0]*9 for _ in range(9)]
         self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
         self.center_marks  = [[set() for _ in range(9)] for _ in range(9)]
+        self._reset_annotations()
         self.selected      = set()  # Set of (r, c) tuples
         self.last_selected = None   # For shift-click range selection
         self.input_mode    = "normal"   # "normal" | "corner" | "center"
@@ -228,6 +239,40 @@ class SudokuApp(tk.Tk):
                                     relief="flat", cursor="hand2")
         self.center_btn.grid(row=1, column=5, columnspan=3, padx=2, pady=2, sticky="ew")
 
+        # Coloring controls. Color buttons apply to the current selection.
+        colorbar = tk.Frame(outer, bg=BG)
+        colorbar.pack(pady=(8, 0))
+        tk.Label(colorbar, text="Color:", bg=BG, fg=SEC_FG,
+                 font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=4)
+        self.color_scope = tk.StringVar(value="Cell")
+        scope_menu = tk.OptionMenu(colorbar, self.color_scope, "Cell", "Candidate",
+                                   command=self._update_color_controls)
+        scope_menu.config(bg=GRID_BG, fg=SEC_FG, relief="flat",
+                          highlightthickness=0)
+        scope_menu.pack(side=tk.LEFT, padx=3)
+        self.color_digit = tk.StringVar(value="1")
+        self.color_digit_menu = tk.OptionMenu(
+            colorbar, self.color_digit, *map(str, range(1, 10)))
+        self.color_digit_menu.config(bg=GRID_BG, fg=SEC_FG, relief="flat",
+                                     highlightthickness=0)
+        self.color_digit_menu.pack(side=tk.LEFT, padx=3)
+        self._update_color_controls()
+
+        palette = tk.Frame(outer, bg=BG)
+        palette.pack(pady=(4, 0))
+        for name, (dark, light) in ANNOTATION_COLORS.items():
+            tk.Button(palette, text=name, command=lambda x=name: self.apply_color(x),
+                      bg=dark, fg=light, activebackground=dark,
+                      activeforeground=light, relief="flat", padx=6,
+                      font=("Segoe UI", 9, "bold"), cursor="hand2"
+                      ).pack(side=tk.LEFT, padx=2)
+        for text, cmd in [("Clear", lambda: self.apply_color(None)),
+                          ("Clear all", self.clear_all_colors)]:
+            tk.Button(palette, text=text, command=cmd, bg=GRID_BG, fg=SEC_FG,
+                      activebackground=HIGH_BG, activeforeground=SEC_FG,
+                      relief="flat", padx=6, font=("Segoe UI", 9),
+                      cursor="hand2").pack(side=tk.LEFT, padx=2)
+
         # Status bar
         self.status_lbl = tk.Label(outer, text="", bg=BG, fg=SEC_FG,
                                    font=("Segoe UI", 10))
@@ -305,6 +350,12 @@ class SudokuApp(tk.Tk):
                 if sel_val and val == sel_val and not is_selected:
                     bg = SAME_BG
 
+                # Manual annotations override peer/number shading. The
+                # selection border and error feedback remain visible.
+                cell_color = self.cell_colors[r][c]
+                if cell_color:
+                    bg = ANNOTATION_COLORS[cell_color][0]
+
                 # Error
                 is_error = (self.puzzle[r][c] == 0 and val != 0
                             and val != self.solution[r][c])
@@ -316,6 +367,12 @@ class SudokuApp(tk.Tk):
                 if is_selected:
                     self.canvas.create_rectangle(x0 + 1, y0 + 1, x1 - 1, y1 - 1,
                                                  fill="", outline="#5ba3f5", width=2)
+
+                if is_error and cell_color:
+                    # Preserve a small annotation marker even on error cells.
+                    self.canvas.create_rectangle(
+                        x0 + 4, y1 - 7, x0 + 14, y1 - 4,
+                        fill=ANNOTATION_COLORS[cell_color][1], outline="")
 
                 # Content
                 cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
@@ -356,7 +413,8 @@ class SudokuApp(tk.Tk):
             ny = y0 + gr * sub_h + sub_h / 2
             self.canvas.create_text(
                 nx, ny, text=str(n),
-                fill="#e2b96f", font=("Segoe UI", font_size, "bold"))
+                fill=self._candidate_fg(r, c, n, GIVEN_FG),
+                font=("Segoe UI", font_size, "bold"))
 
     def _draw_center_marks(self, r, c, x0, y0, x1, y1):
         """Center marks: all digits packed together in the middle of the cell.
@@ -370,20 +428,24 @@ class SudokuApp(tk.Tk):
         # Shift center-mark anchor down when sharing the cell with corner marks
         cy = int(y0 + cell_h * (0.78 if has_corner else 0.5))
         sorted_nums = sorted(marks)
-        text = "".join(str(n) for n in sorted_nums)
         row_gap = 6 if not has_corner else 5
-        if len(text) <= 5:
-            self.canvas.create_text(
-                cx, cy, text=text,
-                fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
+        if len(sorted_nums) <= 5:
+            lines = [(sorted_nums, cy)]
         else:
-            mid = (len(text) + 1) // 2
-            self.canvas.create_text(
-                cx, cy - row_gap, text=text[:mid],
-                fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
-            self.canvas.create_text(
-                cx, cy + row_gap, text=text[mid:],
-                fill="#a8d8ea", font=("Segoe UI", 9, "bold"))
+            mid = (len(sorted_nums) + 1) // 2
+            lines = [(sorted_nums[:mid], cy - row_gap),
+                     (sorted_nums[mid:], cy + row_gap)]
+        # Draw each digit separately so candidates can have different colors.
+        for digits, y in lines:
+            for i, n in enumerate(digits):
+                x = cx + (i - (len(digits) - 1) / 2) * 9
+                self.canvas.create_text(
+                    x, y, text=str(n), fill=self._candidate_fg(r, c, n, USER_FG),
+                    font=("Segoe UI", 9, "bold"))
+
+    def _candidate_fg(self, r, c, digit, default):
+        color = self.candidate_colors[r][c].get(digit)
+        return ANNOTATION_COLORS[color][1] if color else default
 
     def _is_highlighted(self, r, c):
         if not self.selected:
@@ -404,6 +466,7 @@ class SudokuApp(tk.Tk):
         self.board         = [row[:] for row in self.puzzle]
         self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
         self.center_marks  = [[set() for _ in range(9)] for _ in range(9)]
+        self._reset_annotations()
         self.selected      = set()
         self.last_selected = None
         self.undo_stack    = []
@@ -427,12 +490,72 @@ class SudokuApp(tk.Tk):
             else:
                 btn.config(fg="#e0e0e0", activeforeground="#e0e0e0", cursor="hand2")
 
+    # ─── Color annotations ─────────────────────────────────────────────────
+
+    def _reset_annotations(self):
+        self.cell_colors = [[None for _ in range(9)] for _ in range(9)]
+        self.candidate_colors = [[{} for _ in range(9)] for _ in range(9)]
+
+    def _update_color_controls(self, _value=None):
+        self.color_digit_menu.config(
+            state="normal" if self.color_scope.get() == "Candidate" else "disabled")
+
+    def apply_color(self, color):
+        """Apply a color (or None to clear) to selected cells or marked digits."""
+        if color is not None and color not in ANNOTATION_COLORS:
+            return
+        if self.color_scope.get() == "Cell":
+            targets = [(r, c) for r, c in self.selected
+                       if self.cell_colors[r][c] != color]
+            if not targets:
+                return
+            self._snapshot()
+            for r, c in targets:
+                self.cell_colors[r][c] = color
+        else:
+            digit = int(self.color_digit.get())
+            targets = [(r, c) for r, c in self.selected
+                       if self.board[r][c] == 0
+                       and digit in (self.corner_marks[r][c] | self.center_marks[r][c])
+                       and self.candidate_colors[r][c].get(digit) != color]
+            if not targets:
+                return
+            self._snapshot()
+            for r, c in targets:
+                if color is None:
+                    self.candidate_colors[r][c].pop(digit, None)
+                else:
+                    self.candidate_colors[r][c][digit] = color
+        self._redraw()
+
+    def clear_all_colors(self):
+        if not (any(color for row in self.cell_colors for color in row)
+                or any(colors for row in self.candidate_colors for colors in row)):
+            return
+        self._snapshot()
+        self._reset_annotations()
+        self._redraw()
+
+    def _prune_candidate_colors(self):
+        """Remove annotations for erased, eliminated or filled candidates."""
+        for r in range(9):
+            for c in range(9):
+                if self.board[r][c]:
+                    self.candidate_colors[r][c].clear()
+                else:
+                    marks = self.corner_marks[r][c] | self.center_marks[r][c]
+                    for n in list(self.candidate_colors[r][c]):
+                        if n not in marks:
+                            del self.candidate_colors[r][c][n]
+
     def _snapshot(self):
         """Push current board/marks state onto the undo stack."""
         self.undo_stack.append((
             copy.deepcopy(self.board),
             copy.deepcopy(self.corner_marks),
             copy.deepcopy(self.center_marks),
+            copy.deepcopy(self.cell_colors),
+            copy.deepcopy(self.candidate_colors),
         ))
         self.redo_stack.clear()
 
@@ -443,8 +566,11 @@ class SudokuApp(tk.Tk):
             copy.deepcopy(self.board),
             copy.deepcopy(self.corner_marks),
             copy.deepcopy(self.center_marks),
+            copy.deepcopy(self.cell_colors),
+            copy.deepcopy(self.candidate_colors),
         ))
-        self.board, self.corner_marks, self.center_marks = self.undo_stack.pop()
+        (self.board, self.corner_marks, self.center_marks,
+         self.cell_colors, self.candidate_colors) = self.undo_stack.pop()
         self._update_num_btns()
         self._redraw()
 
@@ -455,8 +581,11 @@ class SudokuApp(tk.Tk):
             copy.deepcopy(self.board),
             copy.deepcopy(self.corner_marks),
             copy.deepcopy(self.center_marks),
+            copy.deepcopy(self.cell_colors),
+            copy.deepcopy(self.candidate_colors),
         ))
-        self.board, self.corner_marks, self.center_marks = self.redo_stack.pop()
+        (self.board, self.corner_marks, self.center_marks,
+         self.cell_colors, self.candidate_colors) = self.redo_stack.pop()
         self._update_num_btns()
         self._redraw()
 
@@ -486,6 +615,7 @@ class SudokuApp(tk.Tk):
                 self.corner_marks[r][c].clear()
                 self.center_marks[r][c].clear()
                 self._clear_related_marks(r, c, n)
+        self._prune_candidate_colors()
         self._update_num_btns()
         self._redraw()
         self._check_win()
@@ -544,6 +674,7 @@ class SudokuApp(tk.Tk):
         for r in range(9):
             for c in range(9):
                 self.board[r][c] = self.solution[r][c]
+        self._prune_candidate_colors()
         if self._timer_job:
             self.after_cancel(self._timer_job)
         self.status_lbl.config(text="Puzzle solved automatically.", fg=SEC_FG)
