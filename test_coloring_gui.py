@@ -21,6 +21,7 @@ class ColoringGuiTests(unittest.TestCase):
                           return_value=(copy.deepcopy(puzzle), solution)):
             self.app = sudoku.SudokuApp()
         self.addCleanup(self.app.destroy)
+        self.addCleanup(self.app._stop_timer)
         self.app.update()
 
     def widgets(self, parent):
