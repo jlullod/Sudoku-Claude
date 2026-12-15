@@ -6,6 +6,8 @@ the real SudokuApp state-transition methods are exercised.
 """
 import copy
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import sudoku
@@ -369,6 +371,61 @@ class ColoringTests(unittest.TestCase):
         a.color_scope.get.return_value = 'Candidate'
         a._update_color_controls('Candidate')
         a.color_digit_menu.config.assert_called_with(state='normal')
+
+
+
+    def test_session_roundtrip_keeps_marks_colors_history_and_timer(self):
+        a = self.app
+        a.game_difficulty = 'Hard'
+        a.timer_sec = 74
+        a.timer_lbl = Mock()
+        a.after = Mock(return_value='timer')
+        a.corner_marks[0][0].add(2)
+        a.center_marks[0][0].add(2)
+        self.color({(0, 0)}, next(iter(sudoku.ANNOTATION_COLORS)), digit=2)
+        self.color({(0, 0)}, next(iter(sudoku.ANNOTATION_COLORS)))
+        a.undo()
+        expected = state(a)
+        undo, redo = copy.deepcopy((a.undo_stack, a.redo_stack))
+        with TemporaryDirectory() as folder:
+            with patch.object(sudoku, 'SESSION_PATH', Path(folder) / 'session.json'):
+                a._save_game()
+                a._reset_annotations()
+                a.corner_marks = grid(set)
+                a.center_marks = grid(set)
+                a.undo_stack = []
+                a.redo_stack = []
+                self.assertTrue(a._restore_game())
+        self.assertEqual(state(a), expected)
+        self.assertEqual((a.undo_stack, a.redo_stack), (undo, redo))
+        self.assertEqual(a.timer_sec, 74)
+        a.timer_lbl.config.assert_called_once_with(text='1:13')
+        a.after.assert_called_once_with(1000, a._update_timer)
+
+    def test_missing_or_malformed_session_does_not_change_board(self):
+        a = self.app
+        before = state(a)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'session.json'
+            with patch.object(sudoku, 'SESSION_PATH', path):
+                self.assertFalse(a._restore_game())
+                path.write_text('{"version": 1, "difficulty": []}', encoding='utf-8')
+                self.assertFalse(a._restore_game())
+        self.assertEqual(state(a), before)
+
+    def test_completed_session_does_not_restart_timer(self):
+        a = self.app
+        a.board = copy.deepcopy(a.solution)
+        a.game_difficulty = 'Medium'
+        a.timer_sec = 12
+        a.timer_lbl = Mock()
+        a.after = Mock()
+        with TemporaryDirectory() as folder:
+            with patch.object(sudoku, 'SESSION_PATH', Path(folder) / 'session.json'):
+                a._save_game()
+                self.assertTrue(a._restore_game())
+        a.after.assert_not_called()
+        a.status_lbl.config.assert_called_with(text='Puzzle completed.', fg=sudoku.SEC_FG)
 
 
 if __name__ == '__main__':

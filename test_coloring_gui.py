@@ -3,6 +3,8 @@ import copy
 import os
 import tkinter as tk
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import sudoku
@@ -13,6 +15,11 @@ import sudoku
                      "Requires a graphical display")
 class ColoringGuiTests(unittest.TestCase):
     def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path_patch = patch.object(sudoku, 'SESSION_PATH', Path(folder.name) / 'session.json')
+        path_patch.start()
+        self.addCleanup(path_patch.stop)
         solution = [[(3*r + r//3 + c) % 9 + 1 for c in range(9)]
                     for r in range(9)]
         puzzle = [[0]*9 for _ in range(9)]
@@ -20,9 +27,32 @@ class ColoringGuiTests(unittest.TestCase):
         with patch.object(sudoku, "make_puzzle",
                           return_value=(copy.deepcopy(puzzle), solution)):
             self.app = sudoku.SudokuApp()
-        self.addCleanup(self.app.destroy)
-        self.addCleanup(self.app._stop_timer)
+        self.addCleanup(self._cleanup_app)
         self.app.update()
+
+    def _cleanup_app(self):
+        if self.app is not None:
+            self.app._stop_timer()
+            self.app.destroy()
+
+    def test_window_close_reopens_same_game(self):
+        a = self.app
+        self.click(0, 0)
+        self.button("Green")
+        self.button("Corner [C]")
+        self.button("3")
+        old_puzzle = copy.deepcopy(a.puzzle)
+        a.timer_sec = 74
+        # Invoke the real command registered for the window close button.
+        a.tk.call(a.protocol("WM_DELETE_WINDOW"))
+        self.app = None
+        with patch.object(sudoku, "make_puzzle", side_effect=AssertionError("Generated a new puzzle")):
+            self.app = sudoku.SudokuApp()
+        self.assertEqual(self.app.puzzle, old_puzzle)
+        self.assertEqual(self.app.corner_marks[0][0], {3})
+        self.assertEqual(self.app.cell_colors[0][0], "Green")
+        self.assertEqual(self.app.timer_lbl.cget("text"), "1:13")
+        self.assertTrue(self.app.undo_stack)
 
     def widgets(self, parent):
         for widget in parent.winfo_children():
@@ -78,7 +108,7 @@ class ColoringGuiTests(unittest.TestCase):
         self.assertIn(sudoku.ERROR_BG, self.fills((x0, y0, x1, y1)))
         self.assertNotIn(light, self.fills((x0+4, y1-7, x0+14, y1-4)))
 
-    def test_candidate_scope_menu_and_real_canvas_digits(self):
+    def test_real_canvas_marks_get_red_instead_of_being_erased(self):
         a = self.app
         self.click(0, 0)
         self.button("Corner [C]")
@@ -86,27 +116,22 @@ class ColoringGuiTests(unittest.TestCase):
         self.button("Center [M]")
         self.button("3")
         self.button("7")
-        scope = next(w for w in self.widgets(a)
-                     if isinstance(w, tk.OptionMenu)
-                     and str(w.cget("textvariable")) == str(a.color_scope))
-        self.assertEqual(a.color_digit_menu.cget("state"), "disabled")
-        scope["menu"].invoke(1)
-        self.assertEqual(a.color_digit_menu.cget("state"), "normal")
-        a.color_digit_menu["menu"].invoke(2)
-        self.button("Blue")
-        a.color_digit_menu["menu"].invoke(6)
-        self.button("Pink")
+        self.button("Center [M]")
+        self.click(0, 5)
+        self.button("3")
+
         cv = a.canvas
         def colors(digit):
             return [cv.itemcget(i, "fill") for i in cv.find_all()
                     if cv.type(i) == "text" and cv.itemcget(i, "text") == digit]
-        self.assertEqual(colors("3"), [sudoku.ANNOTATION_COLORS["Blue"][1]]*2)
-        self.assertEqual(colors("7"), [sudoku.ANNOTATION_COLORS["Pink"][1]])
-        self.button("Clear all")
-        self.assertEqual(colors("3"), [sudoku.GIVEN_FG, sudoku.USER_FG])
-        self.assertEqual(colors("7"), [sudoku.USER_FG])
+        self.assertEqual(colors("3").count("#ff858c"), 2)
+        self.assertIn(sudoku.USER_FG, colors("7"))
         self.assertEqual(a.corner_marks[0][0], {3})
         self.assertEqual(a.center_marks[0][0], {3, 7})
+        self.button("⟵ Undo")
+        self.assertNotIn("#ff858c", colors("3"))
+        self.button("Redo ⟶")
+        self.assertEqual(colors("3").count("#ff858c"), 2)
 
     def test_solve_undo_redo_and_timer_with_real_widgets(self):
         a = self.app

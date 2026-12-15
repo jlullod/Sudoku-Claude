@@ -18,14 +18,11 @@ Sudoku is a logic-based, combinatorial number placement puzzle. The objective of
 ## Features
 - **Level of Difficulty**: Puzzles can range from easy to difficult, providing challenges for players of all skill levels.
 
-## Coloring
-- Select one or more cells, using the existing click, drag, Ctrl-click or Shift-click controls.
-- Choose **Cell** in the Color menu and click one of the six color buttons to shade the selected cells.
-- Choose **Candidate**, select a digit (1–9), and click a color to annotate that digit wherever it is already pencil-marked in the selected cells. Corner and center marks for the same digit share its color.
-- **Clear** removes the selected cell or candidate annotation; **Clear all** removes every color annotation without changing numbers or pencil marks.
-- Undo and Redo include coloring actions. Candidate colors disappear when the corresponding marks are eliminated; cell colors remain until cleared or a new game begins.
-- A new game resets all colors.
-- **Solve** fills the puzzle and clears pencil marks and candidate colors, but preserves cell colors. Undo restores the previous board and annotations; Redo reapplies the solved board.
+## Cell coloring and pencil marks
+- Select one or more cells and use the palette to color their backgrounds.
+- Clear and Clear all remove cell colors without changing digits or pencil marks.
+- Corner and center pencil marks stay visible and turn red when placed digits or active clues rule them out.
+- A normal window close saves your board, clues, marks, colors, timer, and up to 200 undo/redo entries in each direction. Reopen Sudoku to continue. Only one game is saved locally.
 
 ## Installation
 To run the Sudoku game locally:
@@ -66,3 +63,19 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Contact
 For any queries or feedback, please open an issue in this repository or contact the maintainer.
+
+## Variant clues on the main board
+
+Choose **Edit Clues** above the board. Keep the current givens or choose **Blank** to draft from scratch. In **Given digits** mode, click a cell and type a given or erase it. To draw a clue, choose its tool, then click its cells in order and choose **Add**. For an arrow, pick the bulb first. For a cage, enter its sum. **Apply & Play** commits the edits on the same board. **Cancel** leaves the current game untouched. Changing the givens starts a new game; changing only clues keeps your play entries. Use **Check** to validate all placed digits against the active rules.
+
+| Clue | Rule |
+| --- | --- |
+| Arrow | The single bulb equals the sum of the shaft digits. |
+| Killer cage | Digits are distinct and sum to the cage total. |
+| White / black Kropki | White: consecutive digits. Black: one is twice the other. Unmarked pairs have no extra restriction. |
+| Renban | Distinct consecutive digits, in any order. |
+| Entropic line | Every three adjacent cells use one digit each from 1–3, 4–6, and 7–9. |
+| German whispers | Neighboring digits on the line differ by at least five. |
+| Even square / odd circle | The marked cell must have the indicated parity. |
+
+Classic row, column and box rules still apply. A custom puzzle uses the same coloring, marks, timer, history and local save as a generated puzzle. Check does not prove uniqueness; URL import, variant generation and automatic variant solving are not included.
