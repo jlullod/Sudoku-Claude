@@ -155,6 +155,16 @@ class SudokuApp(tk.Tk):
 
     # ─── UI Construction ───────────────────────────────────────────────────
 
+    def open_variants(self):
+        from variant_editor import VariantEditor
+
+        for child in self.winfo_children():
+            if isinstance(child, VariantEditor):
+                child.lift()
+                child.focus_set()
+                return
+        VariantEditor(self)
+
     def _build_ui(self):
         outer = tk.Frame(self, bg=BG, padx=20, pady=16)
         outer.pack()
@@ -181,7 +191,8 @@ class SudokuApp(tk.Tk):
 
         for text, cmd in [("New Game", self.new_game),
                           ("Check",    self.check_solution),
-                          ("Solve",    self.solve_puzzle)]:
+                          ("Solve",    self.solve_puzzle),
+                          ("Variants", self.open_variants)]:
             is_sec = text != "New Game"
             tk.Button(topbar, text=text, command=cmd,
                       bg=SEC_BG if is_sec else BTN_BG,
