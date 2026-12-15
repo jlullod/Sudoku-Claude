@@ -3,6 +3,14 @@ from tkinter import messagebox
 import random
 import time
 import copy
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from sudoku_variants import Clue, invalid_pencil_marks, violations
+from variant_editor import ClueEditor
+
+SESSION_PATH = Path.home() / '.sudoku-claude' / 'session.json'
 
 # ─── Sudoku Logic ─────────────────────────────────────────────────────────────
 
@@ -125,7 +133,7 @@ ANNOTATION_COLORS = {
 
 
 
-class SudokuApp(tk.Tk):
+class SudokuApp(ClueEditor, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Sudoku")
@@ -150,20 +158,14 @@ class SudokuApp(tk.Tk):
         self._drag_additive  = False
         self._drag_last_cell = None
 
+        self.clues = ()
+        self._live_note_feedback = True
         self._build_ui()
-        self.new_game()
+        self.protocol('WM_DELETE_WINDOW', self._close_game)
+        if not self._restore_game():
+            self.new_game()
 
     # ─── UI Construction ───────────────────────────────────────────────────
-
-    def open_variants(self):
-        from variant_editor import VariantEditor
-
-        for child in self.winfo_children():
-            if isinstance(child, VariantEditor):
-                child.lift()
-                child.focus_set()
-                return
-        VariantEditor(self)
 
     def _build_ui(self):
         outer = tk.Frame(self, bg=BG, padx=20, pady=16)
@@ -191,8 +193,7 @@ class SudokuApp(tk.Tk):
 
         for text, cmd in [("New Game", self.new_game),
                           ("Check",    self.check_solution),
-                          ("Solve",    self.solve_puzzle),
-                          ("Variants", self.open_variants)]:
+                          ("Solve",    self.solve_puzzle)]:
             is_sec = text != "New Game"
             tk.Button(topbar, text=text, command=cmd,
                       bg=SEC_BG if is_sec else BTN_BG,
@@ -201,6 +202,8 @@ class SudokuApp(tk.Tk):
                       font=("Segoe UI", 10, "bold"),
                       relief="flat", padx=12, pady=4, cursor="hand2"
                       ).pack(side=tk.LEFT, padx=4)
+
+        self._build_clue_tools(outer, topbar)
 
         # Grid canvas
         size = CELL * 9 + GAP * 8 + THICK * 2 + PAD * 2
@@ -253,21 +256,11 @@ class SudokuApp(tk.Tk):
         # Coloring controls. Color buttons apply to the current selection.
         colorbar = tk.Frame(outer, bg=BG)
         colorbar.pack(pady=(8, 0))
-        tk.Label(colorbar, text="Color:", bg=BG, fg=SEC_FG,
+        tk.Label(colorbar, text="Cell color:", bg=BG, fg=SEC_FG,
                  font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=4)
+        # Saved legacy candidate colors are accepted, but only cells are editable.
         self.color_scope = tk.StringVar(value="Cell")
-        scope_menu = tk.OptionMenu(colorbar, self.color_scope, "Cell", "Candidate",
-                                   command=self._update_color_controls)
-        scope_menu.config(bg=GRID_BG, fg=SEC_FG, relief="flat",
-                          highlightthickness=0)
-        scope_menu.pack(side=tk.LEFT, padx=3)
         self.color_digit = tk.StringVar(value="1")
-        self.color_digit_menu = tk.OptionMenu(
-            colorbar, self.color_digit, *map(str, range(1, 10)))
-        self.color_digit_menu.config(bg=GRID_BG, fg=SEC_FG, relief="flat",
-                                     highlightthickness=0)
-        self.color_digit_menu.pack(side=tk.LEFT, padx=3)
-        self._update_color_controls()
 
         palette = tk.Frame(outer, bg=BG)
         palette.pack(pady=(4, 0))
@@ -327,6 +320,15 @@ class SudokuApp(tk.Tk):
 
     def _redraw(self):
         self.canvas.delete("all")
+        board = self.draft_givens if self.editing_clues else self.board
+        givens = board if self.editing_clues else self.puzzle
+        clues = self.draft_clues if self.editing_clues else self.clues
+        invalid_digits = (violations(board, clues)
+                          if self.editing_clues or self.solution is None else set())
+        notes = {(r,c): self.corner_marks[r][c] | self.center_marks[r][c]
+                 for r in range(9) for c in range(9)
+                 if not self.editing_clues and (self.corner_marks[r][c] or self.center_marks[r][c])}
+        self._invalid_notes = invalid_pencil_marks(board, notes, clues)
 
         # Draw box borders
         for box_r in range(3):
@@ -340,16 +342,16 @@ class SudokuApp(tk.Tk):
                     outline=ACCENT, width=2
                 )
 
-        sel_vals = [self.board[r][c] for r, c in self.selected if self.board[r][c] != 0]
+        sel_vals = [board[r][c] for r, c in self.selected if board[r][c]]
         sel_val = sel_vals[0] if sel_vals else 0
 
         for r in range(9):
             for c in range(9):
                 x0, y0, x1, y1 = self._cell_rect(r, c)
-                val = self.board[r][c]
+                val = board[r][c]
 
                 # Background
-                is_selected = (r, c) in self.selected
+                is_selected = (r, c) in self.selected or (self.editing_clues and (r,c) in self.clue_path)
                 if is_selected:
                     bg = SEL_BG
                 elif self.selected and self._is_highlighted(r, c):
@@ -363,13 +365,14 @@ class SudokuApp(tk.Tk):
 
                 # Manual annotations override peer/number shading. The
                 # selection border and error feedback remain visible.
-                cell_color = self.cell_colors[r][c]
+                cell_color = None if self.editing_clues else self.cell_colors[r][c]
                 if cell_color:
                     bg = ANNOTATION_COLORS[cell_color][0]
 
                 # Error
-                is_error = (self.puzzle[r][c] == 0 and val != 0
-                            and val != self.solution[r][c])
+                is_error = bool(val and ((r,c) in invalid_digits or
+                    (not self.editing_clues and self.solution is not None
+                     and not givens[r][c] and val != self.solution[r][c])))
                 if is_error:
                     bg = ERROR_BG
 
@@ -385,23 +388,28 @@ class SudokuApp(tk.Tk):
                         x0 + 4, y1 - 7, x0 + 14, y1 - 4,
                         fill=ANNOTATION_COLORS[cell_color][1], outline="")
 
-                # Content
-                cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-
-                if val != 0:
-                    fg = ERROR_FG if is_error else (GIVEN_FG if self.puzzle[r][c] else USER_FG)
-                    self.canvas.create_text(cx, cy, text=str(val),
-                                            fill=fg, font=("Segoe UI", 18, "bold"))
-                else:
-                    self._draw_corner_marks(r, c, x0, y0, x1, y1)
-                    self._draw_center_marks(r, c, x0, y0, x1, y1)
-
         # Draw thin grid lines
         for r in range(9):
             for c in range(9):
                 x0, y0, x1, y1 = self._cell_rect(r, c)
                 self.canvas.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1,
                                              outline="#0f3460", width=1)
+
+        self._draw_clue_overlay(clues)
+        for r in range(9):
+            for c in range(9):
+                x0, y0, x1, y1 = self._cell_rect(r, c)
+                val = board[r][c]
+                if val:
+                    is_error = ((r,c) in invalid_digits or
+                        (not self.editing_clues and self.solution is not None
+                         and not givens[r][c] and val != self.solution[r][c]))
+                    fg = ERROR_FG if is_error else (GIVEN_FG if givens[r][c] else USER_FG)
+                    self.canvas.create_text((x0+x1)//2, (y0+y1)//2, text=str(val),
+                                            fill=fg, font=("Segoe UI", 18, "bold"))
+                elif not self.editing_clues:
+                    self._draw_corner_marks(r, c, x0, y0, x1, y1)
+                    self._draw_center_marks(r, c, x0, y0, x1, y1)
 
     def _draw_corner_marks(self, r, c, x0, y0, x1, y1):
         """Corner (Snyder) marks: each digit occupies its fixed position in the cell's
@@ -446,7 +454,7 @@ class SudokuApp(tk.Tk):
             mid = (len(sorted_nums) + 1) // 2
             lines = [(sorted_nums[:mid], cy - row_gap),
                      (sorted_nums[mid:], cy + row_gap)]
-        # Draw each digit separately so candidates can have different colors.
+        # Draw each digit separately so invalid notes can turn red.
         for digits, y in lines:
             for i, n in enumerate(digits):
                 x = cx + (i - (len(digits) - 1) / 2) * 9
@@ -455,6 +463,8 @@ class SudokuApp(tk.Tk):
                     font=("Segoe UI", 9, "bold"))
 
     def _candidate_fg(self, r, c, digit, default):
+        if self.__dict__.get("_live_note_feedback", False):
+            return "#ff858c" if digit in self._invalid_notes.get((r, c), ()) else default
         color = self.candidate_colors[r][c].get(digit)
         return ANNOTATION_COLORS[color][1] if color else default
 
@@ -470,9 +480,14 @@ class SudokuApp(tk.Tk):
     # ─── Game logic ────────────────────────────────────────────────────────
 
     def new_game(self):
+        if self.editing_clues:
+            self.status_lbl.config(text="Apply or cancel clue editing before starting a new game.")
+            return
+        self.clues = ()
         self.status_lbl.config(text="Generating puzzle…")
         self.update()
         diff = self.diff_var.get()
+        self.game_difficulty = diff
         self.puzzle, self.solution = make_puzzle(diff)
         self.board         = [row[:] for row in self.puzzle]
         self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
@@ -512,6 +527,8 @@ class SudokuApp(tk.Tk):
             state="normal" if self.color_scope.get() == "Candidate" else "disabled")
 
     def apply_color(self, color):
+        if self.editing_clues:
+            return
         """Apply a color (or None to clear) to selected cells or marked digits."""
         if color is not None and color not in ANNOTATION_COLORS:
             return
@@ -540,6 +557,8 @@ class SudokuApp(tk.Tk):
         self._redraw()
 
     def clear_all_colors(self):
+        if self.editing_clues:
+            return
         if not (any(color for row in self.cell_colors for color in row)
                 or any(colors for row in self.candidate_colors for colors in row)):
             return
@@ -571,9 +590,11 @@ class SudokuApp(tk.Tk):
         self.redo_stack.clear()
 
     def undo(self):
+        if self.editing_clues:
+            return
         if not self.undo_stack:
             return
-        was_solved = self.board == self.solution
+        was_solved = self._is_complete()
         self.redo_stack.append((
             copy.deepcopy(self.board),
             copy.deepcopy(self.corner_marks),
@@ -588,9 +609,11 @@ class SudokuApp(tk.Tk):
         self._redraw()
 
     def redo(self):
+        if self.editing_clues:
+            return
         if not self.redo_stack:
             return
-        was_solved = self.board == self.solution
+        was_solved = self._is_complete()
         self.undo_stack.append((
             copy.deepcopy(self.board),
             copy.deepcopy(self.corner_marks),
@@ -606,7 +629,7 @@ class SudokuApp(tk.Tk):
 
     def _sync_history_completion(self, was_solved):
         """Keep timer and completion status consistent across history changes."""
-        is_solved = self.board == self.solution
+        is_solved = self._is_complete()
         if is_solved and not was_solved:
             self._stop_timer()
             self.status_lbl.config(text="Puzzle completed.", fg=SEC_FG)
@@ -616,6 +639,12 @@ class SudokuApp(tk.Tk):
                 self._update_timer()
 
     def input_number(self, n):
+        if self.editing_clues:
+            if self.clue_tool.get() == "Given digits" and self.last_selected:
+                r,c = self.last_selected
+                self.draft_givens[r][c] = n
+                self._redraw()
+            return
         if not self.selected:
             return
         self._snapshot()
@@ -640,7 +669,8 @@ class SudokuApp(tk.Tk):
                 self.board[r][c] = n
                 self.corner_marks[r][c].clear()
                 self.center_marks[r][c].clear()
-                self._clear_related_marks(r, c, n)
+                if not self.__dict__.get('_live_note_feedback', False):
+                    self._clear_related_marks(r, c, n)
         self._prune_candidate_colors()
         self._update_num_btns()
         self._redraw()
@@ -660,6 +690,8 @@ class SudokuApp(tk.Tk):
                 self.center_marks[r][c].discard(num)
 
     def set_mode(self, mode, redraw=True):
+        if self.editing_clues:
+            return
         """Switch input mode: 'normal', 'corner', or 'center'."""
         # Toggle off if already active
         if self.input_mode == mode and mode != "normal":
@@ -679,7 +711,22 @@ class SudokuApp(tk.Tk):
         if redraw:
             self._redraw()
 
+    def _is_complete(self):
+        return (self.board == self.solution if self.solution is not None else
+                all(all(row) for row in self.board) and not violations(self.board, self.clues))
+
     def check_solution(self):
+        if self.editing_clues:
+            return
+        if self.solution is None:
+            if violations(self.board, self.clues):
+                self.status_lbl.config(text="Highlighted cells break a rule.", fg="#ff9999")
+            elif self._is_complete():
+                self.status_lbl.config(text="Solved: all rules satisfied.", fg=SEC_FG)
+            else:
+                self.status_lbl.config(text="No rule conflicts found so far.", fg=SEC_FG)
+            self._redraw()
+            return
         has_errors = False
         is_complete = True
         for r in range(9):
@@ -697,6 +744,11 @@ class SudokuApp(tk.Tk):
             self._check_win()
 
     def solve_puzzle(self):
+        if self.editing_clues:
+            return
+        if self.solution is None:
+            self.status_lbl.config(text="Auto-solve is not available for custom puzzles.")
+            return
         if self.board == self.solution:
             return
         self._snapshot()
@@ -712,10 +764,10 @@ class SudokuApp(tk.Tk):
         self._redraw()
 
     def _check_win(self):
-        for r in range(9):
-            for c in range(9):
-                if self.board[r][c] != self.solution[r][c]:
-                    return
+        if not self._is_complete():
+            return
+        if self.solution is None and self._timer_job is None:
+            return
         self._stop_timer()
         m, s = divmod(self.timer_sec, 60)
         time_str = f"{m}m {s}s" if m else f"{s}s"
@@ -723,6 +775,134 @@ class SudokuApp(tk.Tk):
                             f"You solved the puzzle!\n\nTime: {time_str}")
 
     # ─── Timer ─────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _session_matrix(value, decode):
+        if not isinstance(value, list) or len(value) != 9 or any(
+                not isinstance(row, list) or len(row) != 9 for row in value):
+            raise ValueError("Expected a 9 by 9 grid")
+        return [[decode(cell) for cell in row] for row in value]
+
+    @staticmethod
+    def _session_digit(value, low=0):
+        if type(value) is not int or not low <= value <= 9:
+            raise ValueError("Invalid digit")
+        return value
+
+    @staticmethod
+    def _session_color(value):
+        if value is not None and value not in ANNOTATION_COLORS:
+            raise ValueError("Invalid color")
+        return value
+
+    @classmethod
+    def _decode_snapshot(cls, snapshot):
+        def marks(values):
+            if not isinstance(values, list):
+                raise ValueError("Invalid pencil marks")
+            return {cls._session_digit(v, 1) for v in values}
+
+        def candidate_colors(values):
+            if not isinstance(values, dict):
+                raise ValueError("Invalid candidate colors")
+            return {cls._session_digit(int(k), 1): cls._session_color(v)
+                    for k, v in values.items() if v is not None}
+
+        board, corner, center, colors, candidates = snapshot
+        return tuple(cls._session_matrix(field, decode) for field, decode in zip(
+            (board, corner, center, colors, candidates),
+            (cls._session_digit, marks, marks, cls._session_color, candidate_colors)))
+
+    def _save_game(self):
+        path = SESSION_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        state = {
+            "version": 1,
+            "difficulty": self.game_difficulty,
+            "puzzle": self.puzzle,
+            "solution": self.solution,
+            "clues": [{"kind": c.kind, "cells": c.cells, "total": c.total} for c in self.clues],
+            "current": (self.board, self.corner_marks, self.center_marks,
+                        self.cell_colors, self.candidate_colors),
+            "undo": self.undo_stack[-200:],
+            "redo": self.redo_stack[-200:],
+            "timer": self.timer_sec,
+        }
+        temp = None
+        try:
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                    delete=False) as output:
+                temp = Path(output.name)
+                json.dump(state, output, default=sorted, separators=(',', ':'))
+            temp.replace(path)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+
+    def _restore_game(self):
+        try:
+            with SESSION_PATH.open(encoding='utf-8') as source:
+                saved = json.load(source)
+            if saved["version"] != 1:
+                return False
+            difficulty = saved["difficulty"]
+            timer = saved["timer"]
+            if difficulty not in ("Easy", "Medium", "Hard", "Expert") or (
+                    type(timer) is not int or timer < 0):
+                return False
+            puzzle = self._session_matrix(saved["puzzle"], self._session_digit)
+            solution = (None if saved["solution"] is None else
+                        self._session_matrix(saved["solution"], lambda n: self._session_digit(n, 1)))
+            clues = tuple(Clue(c["kind"], tuple(tuple(cell) for cell in c["cells"]),
+                               c.get("total")) for c in saved.get("clues", []))
+            if solution is not None and clues:
+                return False
+            present = self._decode_snapshot(saved["current"])
+            undo = [self._decode_snapshot(x) for x in saved["undo"][-200:]]
+            redo = [self._decode_snapshot(x) for x in saved["redo"][-200:]]
+            if any(puzzle[r][c] and ((solution is not None and puzzle[r][c] != solution[r][c]) or
+                   any(x[0][r][c] != puzzle[r][c] for x in [present] + undo + redo))
+                   for r in range(9) for c in range(9)):
+                return False
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            return False
+
+        self.puzzle, self.solution = puzzle, solution
+        self.clues = clues
+        (self.board, self.corner_marks, self.center_marks,
+         self.cell_colors, self.candidate_colors) = present
+        self.undo_stack, self.redo_stack = undo, redo
+        self.game_difficulty = difficulty
+        self.diff_var.set(difficulty)
+        self._stop_timer()
+        self.timer_sec = timer
+        m, s = divmod(max(0, timer - 1), 60)
+        self.timer_lbl.config(text=f"{m}:{s:02d}")
+        solved = self._is_complete()
+        self.status_lbl.config(text="Puzzle completed." if solved else "Game resumed",
+                               fg=SEC_FG)
+        if not solved:
+            self._timer_job = self.after(1000, self._update_timer)
+        self._update_num_btns()
+        self._redraw()
+        return True
+
+    def _close_game(self):
+        if self.editing_clues and (self.draft_givens != self.puzzle or
+                tuple(self.draft_clues) != self.clues):
+            if not messagebox.askyesno("Discard draft edits?",
+                    "Apply your clue edits first to save them. Close without applying?",
+                    parent=self):
+                return
+        try:
+            self._save_game()
+        except OSError:
+            if not messagebox.askyesno("Could not save",
+                                       "Could not save your Sudoku. Close anyway?",
+                                       parent=self):
+                return
+        self._stop_timer()
+        self.destroy()
 
     def _stop_timer(self):
         if self._timer_job is not None:
@@ -749,6 +929,9 @@ class SudokuApp(tk.Tk):
             return
 
         cell = (r, c)
+        if self.editing_clues:
+            self._clue_click(cell)
+            return
         is_ctrl  = event.state & 0x4
         is_shift = event.state & 0x1
 
@@ -784,6 +967,8 @@ class SudokuApp(tk.Tk):
         self.focus_set()
 
     def _on_drag(self, event):
+        if self.editing_clues:
+            return
         if not self._drag_active:
             return
         r, c = self._click_to_cell(event.x, event.y)
@@ -818,6 +1003,16 @@ class SudokuApp(tk.Tk):
 
     def _on_key(self, event):
         key = event.keysym
+        if self.editing_clues:
+            if key == "Return":
+                self._add_clue()
+            elif key == "Escape":
+                self._clear_clue_path()
+            elif key in tuple("123456789"):
+                self.input_number(int(key))
+            elif key in ("0", "BackSpace", "Delete"):
+                self.input_number(0)
+            return
         ctrl = event.state & 0x4
         if ctrl and key.lower() == "z":
             self.undo()
