@@ -66,3 +66,19 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Contact
 For any queries or feedback, please open an issue in this repository or contact the maintainer.
+
+## Variant Sudoku workspace
+
+Click **Variants** in the main window. In **Given digits** mode, click a cell and type its starting digit. To build a clue, choose its tool, click its cells in order, then click **Add clue**. For an arrow, pick the bulb first. For a cage, enter its sum when prompted. Select a clue from the list to highlight its cells or remove it. **Play** locks the givens; enter digits or pencil marks, then use **Check puzzle** for feedback. Undo and redo cover player edits.
+
+| Clue | Rule |
+| --- | --- |
+| Arrow | The single bulb equals the sum of the shaft digits. |
+| Killer cage | Digits are distinct and sum to the cage total. |
+| White / black Kropki | White: consecutive digits. Black: one is twice the other. Unmarked pairs have no extra restriction. |
+| Renban | Distinct consecutive digits, in any order. |
+| Entropic line | Every three adjacent cells use one digit each from 1–3, 4–6, and 7–9. |
+| German whispers | Neighboring digits on the line differ by at least five. |
+| Even square / odd circle | The marked cell must have the indicated parity. |
+
+Classic row, column and box rules apply too. The variant window is separate from the classic game and its puzzles are kept only for the current session. Check tests the stated rules; it does not prove uniqueness. No URL import, variant generator, or automatic variant solving is included.
