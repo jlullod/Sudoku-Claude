@@ -113,3 +113,38 @@ def violations(board, clues=()):
         if not clue.accepts(board):
             errors.update(clue.cells)
     return errors
+
+def invalid_pencil_marks(board, notes, clues=()):
+    """Return {cell: rejected digits}, derived without changing board or notes.
+
+    Only currently consistent clues are used for candidate feedback. An
+    already-broken clue belongs in Check, not in every affected note.
+    """
+    affected = {}
+    for clue in clues:
+        if clue.accepts(board):
+            for cell in clue.cells:
+                if cell in notes:
+                    affected.setdefault(cell, []).append(clue)
+    rejected = {}
+    trial = [row[:] for row in board]
+    for (r, c), digits in notes.items():
+        if board[r][c]:
+            continue
+        br, bc = 3 * (r // 3), 3 * (c // 3)
+        blocked = set(board[r]) | {row[c] for row in board}
+        blocked.update(board[i][j] for i in range(br, br+3)
+                       for j in range(bc, bc+3))
+        applicable = affected.get((r, c), ())
+        invalid = set()
+        for digit in digits:
+            if digit in blocked:
+                invalid.add(digit)
+            elif applicable:
+                trial[r][c] = digit
+                if any(not clue.accepts(trial) for clue in applicable):
+                    invalid.add(digit)
+        trial[r][c] = 0
+        if invalid:
+            rejected[(r, c)] = invalid
+    return rejected
