@@ -1,292 +1,187 @@
-"""A small manual variant workspace opened from the classic Sudoku app."""
+"""Clue editing controls for the existing Sudoku board."""
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-from sudoku_variants import Clue, LABELS, invalid_pencil_marks, violations
+from sudoku_variants import Clue, LABELS, violations
 
 TOOLS = {label: key for key, label in LABELS.items()}
 LINE_COLORS = {"renban": "#bd71ea", "entropy": "#ecaa65", "whispers": "#59b783"}
-NOTE_FG = '#ccdeff'
-INVALID_NOTE_FG = '#ff858c'
-SIZE = 50
-PAD = 12
-EDGE = PAD + 9 * SIZE
 
 
-class VariantEditor(tk.Toplevel):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.title("Sudoku variants")
-        self.resizable(False, False)
-        self.givens = [[0]*9 for _ in range(9)]
-        self.board = [[0]*9 for _ in range(9)]
-        self.notes = {}
-        self.clues = []
-        self.path = []
-        self.active = None
-        self.editing = True
-        self.history = []
-        self.redo_history = []
-        self.tool = tk.StringVar(self, "Given digits")
-        self.note_mode = tk.BooleanVar(self)
-        self.status = tk.StringVar(self)
-        controls = ttk.Frame(self, padding=(12, 10, 12, 4))
-        controls.pack(fill="x")
-        self.tool_box = ttk.Combobox(controls, state="readonly", width=20,
-                                    textvariable=self.tool,
-                                    values=["Given digits", *TOOLS])
-        self.tool_box.pack(side="left")
-        self.tool_box.bind("<<ComboboxSelected>>", self.change_tool)
-        self.add_button = ttk.Button(controls, text="Add clue", command=self.add_clue)
-        self.add_button.pack(side="left", padx=3)
-        ttk.Button(controls, text="Clear path", command=self.clear_path).pack(side="left")
-        self.play_button = ttk.Button(controls, text="Play", command=self.toggle_play)
-        self.play_button.pack(side="right")
-        body = ttk.Frame(self, padding=(12, 0, 12, 0))
-        body.pack()
-        self.canvas = tk.Canvas(body, width=EDGE+PAD, height=EDGE+PAD,
-                                bg="#161b2e", highlightthickness=0, takefocus=True)
-        self.canvas.pack(side="left")
-        self.canvas.bind("<Button-1>", self.click)
-        self.canvas.bind("<KeyPress>", self.key)
-        panel = ttk.Frame(body, padding=(8, 0, 0, 0))
-        panel.pack(side="left", fill="y")
-        ttk.Label(panel, text="Clues").pack(anchor="w")
-        self.clue_list = tk.Listbox(panel, width=26, height=17, exportselection=False)
-        self.clue_list.pack(pady=(4, 4))
-        self.clue_list.bind("<<ListboxSelect>>", lambda event: self.draw())
-        self.remove_button = ttk.Button(panel, text="Remove selected clue", command=self.remove)
-        self.remove_button.pack(fill="x")
-        self.note_button = ttk.Checkbutton(panel, text="Pencil marks", variable=self.note_mode)
-        self.note_button.pack(anchor="w", pady=(10, 3))
-        ttk.Button(panel, text="Undo / Ctrl+Z", command=self.undo).pack(fill="x")
-        ttk.Button(panel, text="Redo / Ctrl+Y", command=self.redo).pack(fill="x", pady=3)
-        self.check_button = ttk.Button(panel, text="Check puzzle", command=self.check)
-        self.check_button.pack(fill="x", pady=6)
-        digits = ttk.Frame(self, padding=(12, 4))
-        digits.pack()
-        for digit in range(1, 10):
-            ttk.Button(digits, text=str(digit), width=4,
-                       command=lambda d=digit: self.enter_digit(d)).pack(side="left")
-        ttk.Button(digits, text="Erase", width=6,
-                   command=lambda: self.enter_digit(0)).pack(side="left")
-        ttk.Label(self, textvariable=self.status, wraplength=620,
-                  padding=(12, 4, 12, 12)).pack(fill="x")
-        self.update_mode()
+class ClueEditor:
+    editing_clues = False
+    clues = ()
 
-    def change_tool(self, event=None):
-        self.clear_path()
-        self.update_mode()
+    def _build_clue_tools(self, outer, topbar):
+        self.clue_path = []
+        self.clue_tool = tk.StringVar(self, "Given digits")
+        self.clue_bar = ttk.Frame(outer)
+        self.clue_tool_box = ttk.Combobox(self.clue_bar, state="readonly", width=17,
+                                          textvariable=self.clue_tool,
+                                          values=["Given digits", *TOOLS])
+        self.clue_tool_box.pack(side="left")
+        self.clue_tool_box.bind("<<ComboboxSelected>>", self._clear_clue_path)
+        for label, action in (("Add", self._add_clue), ("Clear path", self._clear_clue_path),
+                              ("Remove…", self._remove_clue), ("Blank", self._blank_clue_draft)):
+            ttk.Button(self.clue_bar, text=label, command=action).pack(side="left", padx=1)
+        self.edit_clues_btn = ttk.Button(topbar, text="Edit Clues", command=self._edit_or_apply_clues)
+        self.edit_clues_btn.pack(side="left", padx=3)
+        self.cancel_clues_btn = ttk.Button(self.clue_bar, text="Cancel", command=self._cancel_clues)
+        self.cancel_clues_btn.pack(side="left", padx=1)
 
-    def update_mode(self):
-        normal = "normal" if self.editing else "disabled"
-        self.remove_button.configure(state=normal)
-        self.add_button.configure(state=normal if self.tool.get() in TOOLS else "disabled")
-        self.tool_box.configure(state="readonly" if self.editing else "disabled")
-        self.note_button.configure(state="disabled" if self.editing else "normal")
-        self.play_button.configure(text="Play" if self.editing else "Edit")
-        if self.editing:
-            hint = ("Arrow: click the bulb first, then the shaft." if self.tool.get() == "Arrow"
-                    else "Click the clue cells in order, then choose Add clue."
-                    if self.tool.get() in TOOLS
-                    else "Click a cell and type a given. Pick a clue tool to draw variant clues.")
-        else:
-            hint = "Enter digits or pencil marks. Check puzzle validates the rules you drew."
-        self.status.set(hint)
-        self.draw()
+    def _editing_status(self):
+        tool = self.clue_tool.get()
+        parts = {"Arrow": "Click the bulb first, then the shaft.",
+                 "Given digits": "Click a cell and type its given digit or erase it."}
+        self.status_lbl.config(text=parts.get(tool, "Click the clue cells, then Add."),
+                               fg="#e0e0e0")
 
-    def clear_path(self):
-        self.path.clear()
-        self.draw()
+    def _clear_clue_path(self, event=None):
+        self.clue_path.clear()
+        self._editing_status()
+        self._redraw()
+        self.focus_set()
 
-    def record(self):
-        self.history.append(([row[:] for row in self.board], self.notes.copy()))
-        self.redo_history.clear()
+    def _blank_clue_draft(self):
+        self.draft_givens = [[0]*9 for _ in range(9)]
+        self.draft_clues = []
+        self._clear_clue_path()
 
-    def undo(self):
-        if not self.editing and self.history:
-            self.redo_history.append((self.board, self.notes))
-            self.board, self.notes = self.history.pop()
-            self.draw()
-
-    def redo(self):
-        if not self.editing and self.redo_history:
-            self.history.append((self.board, self.notes))
-            self.board, self.notes = self.redo_history.pop()
-            self.draw()
-
-    def toggle_play(self):
-        if self.editing:
-            if violations(self.givens, self.clues):
-                self.status.set("Fix conflicting givens or clues before playing.")
-                self.draw(violations(self.givens, self.clues))
-                return
-            self.board = [row[:] for row in self.givens]
-        elif self.history and not messagebox.askyesno(
-                "Return to setup?", "Your current play entries and pencil marks will be cleared.",
-                parent=self):
-            return
-        self.editing = not self.editing
-        self.history.clear()
-        self.redo_history.clear()
-        self.notes.clear()
-        self.clear_path()
-        self.update_mode()
-        self.canvas.focus_set()
-
-    def click(self, event):
-        r, c = (event.y-PAD)//SIZE, (event.x-PAD)//SIZE
-        if not (0 <= r < 9 and 0 <= c < 9):
-            return
-        cell = (r, c)
-        self.active = cell
-        if self.editing and self.tool.get() in TOOLS:
-            if cell in self.path:
-                self.path.remove(cell)
-            else:
-                self.path.append(cell)
-        self.draw()
-        self.canvas.focus_set()
-
-    def key(self, event):
-        if event.state & 4 and event.keysym.lower() in ("z", "y"):
-            (self.undo if event.keysym.lower() == "z" else self.redo)()
-        elif event.char and event.char in "123456789":
-            self.enter_digit(int(event.char))
-        elif event.keysym in ("BackSpace", "Delete"):
-            self.enter_digit(0)
-        elif event.keysym == "Return" and self.editing:
-            self.add_clue()
-
-    def enter_digit(self, digit):
-        if self.active is None:
-            return
-        r, c = self.active
-        if self.editing:
-            if self.tool.get() != "Given digits":
-                self.status.set("Choose Given digits before entering numbers in setup.")
-                return
-            self.givens[r][c] = digit
-        elif not self.givens[r][c]:
-            if self.note_mode.get() and self.board[r][c] and digit:
-                return
-            self.record()
-            if self.note_mode.get() and digit:
-                marks = self.notes.get(self.active, frozenset()) ^ {digit}
-                if marks:
-                    self.notes[self.active] = marks
-                else:
-                    self.notes.pop(self.active, None)
-            else:
-                self.board[r][c] = digit
-                self.notes.pop(self.active, None)
-        self.draw()
-        self.canvas.focus_set()
-
-    def add_clue(self):
-        kind = TOOLS.get(self.tool.get()) if self.editing else None
-        if not kind:
+    def _add_clue(self):
+        kind = TOOLS.get(self.clue_tool.get())
+        if not self.editing_clues or not kind:
             return
         total = None
-        if kind == "cage" and self.path:
+        if kind == "cage" and self.clue_path:
             total = simpledialog.askinteger("Killer cage", "Cage sum (1–45):",
                                             minvalue=1, maxvalue=45, parent=self)
             if total is None:
                 return
         try:
-            clue = Clue(kind, tuple(self.path), total)
-            if clue in self.clues:
+            clue = Clue(kind, tuple(self.clue_path), total)
+            if clue in self.draft_clues:
                 raise ValueError("That clue is already on the board.")
         except ValueError as exc:
-            self.status.set(str(exc))
+            self.status_lbl.config(text=str(exc), fg="#ff9999")
             return
-        self.clues.append(clue)
-        self.refresh_list()
-        self.clear_path()
-        self.status.set(f"Added {LABELS[kind]}.")
-        self.canvas.focus_set()
+        self.draft_clues.append(clue)
+        self._clear_clue_path()
+        self.status_lbl.config(text=f"Added {LABELS[kind]}.")
 
-    def refresh_list(self):
-        self.clue_list.delete(0, "end")
-        for clue in self.clues:
-            r, c = clue.cells[0]
-            total = f" {clue.total}" if clue.total is not None else ""
-            self.clue_list.insert("end", f"{LABELS[clue.kind]}{total}  R{r+1}C{c+1}")
-
-    def remove(self):
-        indexes = self.clue_list.curselection()
-        if self.editing and indexes:
-            self.clues.pop(indexes[0])
-            self.refresh_list()
-            self.draw()
-
-    def check(self):
-        board = self.givens if self.editing else self.board
-        bad = violations(board, self.clues)
-        if bad:
-            msg = "Highlighted cells conflict with a Sudoku rule or a drawn clue."
-        elif any(not d for row in board for d in row):
-            msg = "No rule conflicts found so far. The board is incomplete."
+    def _remove_clue(self):
+        if not self.draft_clues:
+            return
+        entries = []
+        for i, clue in enumerate(self.draft_clues, 1):
+            cells = ", ".join(f"R{r+1}C{c+1}" for r,c in clue.cells[:4])
+            entries.append(f"{i}. {LABELS[clue.kind]}: {cells}")
+        if len(entries) <= 15:
+            prompt = "Remove which clue?\n\n" + "\n".join(entries)
         else:
-            msg = "Solved! All classic and drawn rules are satisfied."
-        self.status.set(msg)
-        self.draw(bad)
+            # Keep the numbered chooser bounded even on very busy boards.
+            prompt = f"Remove which clue (1–{len(entries)}, in creation order)?"
+        index = simpledialog.askinteger("Remove clue", prompt, minvalue=1,
+                                        maxvalue=len(entries), parent=self)
+        if index is not None:
+            self.draft_clues.pop(index-1)
+            self._clear_clue_path()
 
-    @staticmethod
-    def center(cell):
-        r, c = cell
-        return PAD+SIZE*c+SIZE/2, PAD+SIZE*r+SIZE/2
+    def _edit_or_apply_clues(self):
+        if not self.editing_clues:
+            self.draft_givens = [row[:] for row in self.puzzle]
+            self.draft_clues = list(self.clues)
+            self.clue_tool.set("Given digits")
+            self.editing_clues = True
+            self.edit_timer_was_running = self._timer_job is not None
+            self._stop_timer()
+            self.clue_bar.pack(pady=3, before=self.canvas)
+            self.edit_clues_btn.configure(text="Apply & Play")
+            self._clear_clue_path()
+            return
 
-    def draw(self, bad=()):
-        cv = self.canvas
-        cv.delete("all")
-        board = self.givens if self.editing else self.board
-        invalid = {} if self.editing else invalid_pencil_marks(board, self.notes, self.clues)
-        selected = self.clue_list.curselection()
-        clue_cells = set(self.clues[selected[0]].cells) if selected else set()
-        for r in range(9):
-            for c in range(9):
-                cell = (r,c)
-                x,y = PAD+c*SIZE, PAD+r*SIZE
-                bg = ("#713c49" if cell in bad else "#535177" if cell in self.path
-                      else "#374e70" if cell == self.active else "#384058" if cell in clue_cells
-                      else "#242943")
-                cv.create_rectangle(x,y,x+SIZE,y+SIZE,fill=bg,outline="")
-        for n in range(10):
-            p = PAD+n*SIZE
-            color, width = ("#a6a9c1", 2) if n%3 == 0 else ("#555b75", 1)
-            cv.create_line(PAD,p,EDGE,p,fill=color,width=width)
-            cv.create_line(p,PAD,p,EDGE,fill=color,width=width)
-        for clue in self.clues:
-            self.draw_clue(clue)
-        if self.editing and len(self.path) > 1:
-            cv.create_line(*(v for cell in self.path for v in self.center(cell)),
-                           fill="#e6e8ff", dash=(3,4), width=2)
-        for r in range(9):
-            for c in range(9):
-                xy = self.center((r,c))
-                val = board[r][c]
-                if val:
-                    cv.create_text(*xy,text=str(val),font=("Segoe UI",19,"bold"),
-                                   fill="#ffffff" if self.givens[r][c] else "#a6d8ff")
-                elif not self.editing and (r,c) in self.notes:
-                    x, y = xy
-                    rejected = invalid.get((r, c), ())
-                    for digit in sorted(self.notes[r, c]):
-                        slot_r, slot_c = divmod(digit - 1, 3)
-                        cv.create_text(x + (slot_c-1)*12, y + (slot_r-1)*12,
-                                       text=str(digit), font=("Segoe UI", 9),
-                                       fill=INVALID_NOTE_FG if digit in rejected else NOTE_FG,
-                                       tags=("pencil-mark",))
-        if self.editing:
-            for i,cell in enumerate(self.path,1):
-                x,y = self.center(cell)
-                cv.create_text(x+16,y-14,text=str(i),fill="#f2e3a2",font=("Segoe UI",8))
+        if violations(self.draft_givens, self.draft_clues):
+            self.status_lbl.config(text="Fix the highlighted givens or clues before playing.",
+                                   fg="#ff9999")
+            self._redraw()
+            return
+        givens_changed = self.draft_givens != self.puzzle
+        new_clues = tuple(self.draft_clues)
+        if not givens_changed and new_clues == self.clues:
+            self._cancel_clues()
+            return
+        if givens_changed:
+            has_progress = (self.board != self.puzzle or bool(self.undo_stack))
+            if has_progress and not messagebox.askyesno(
+                    "Replace current puzzle?", "Changing the givens starts a new puzzle. Continue?",
+                    parent=self):
+                return
+        self._leave_clue_editor()
+        self.clues = new_clues
+        # Custom puzzles are checked against their rules, not a canonical solution.
+        self.solution = None
+        if givens_changed:
+            self.puzzle = [row[:] for row in self.draft_givens]
+            self.board = [row[:] for row in self.puzzle]
+            self.corner_marks = [[set() for _ in range(9)] for _ in range(9)]
+            self.center_marks = [[set() for _ in range(9)] for _ in range(9)]
+            self._reset_annotations()
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self._reset_timer()
+        elif not self._is_complete() and self._timer_job is None:
+            self._timer_job = self.after(1000, self._update_timer)
+        self._update_num_btns()
+        self.status_lbl.config(text="Custom puzzle ready. Use Check to validate its rules.", fg="#e0e0e0")
+        self._redraw()
+        self.focus_set()
 
-    def draw_clue(self, clue):
+    def _leave_clue_editor(self):
+        self.editing_clues = False
+        self.clue_path.clear()
+        self.clue_bar.pack_forget()
+        self.edit_clues_btn.configure(text="Edit Clues")
+        self.selected.clear()
+        self.last_selected = None
+
+    def _cancel_clues(self):
+        self._leave_clue_editor()
+        if self.edit_timer_was_running:
+            self._timer_job = self.after(1000, self._update_timer)
+        self.status_lbl.config(text="")
+        self._redraw()
+        self.focus_set()
+
+    def _clue_click(self, cell):
+        self.selected = {cell}
+        self.last_selected = cell
+        if self.clue_tool.get() in TOOLS:
+            if cell in self.clue_path:
+                self.clue_path.remove(cell)
+            else:
+                self.clue_path.append(cell)
+        self._redraw()
+        self.focus_set()
+
+    def _clue_center(self, cell):
+        x,y,x1,y1 = self._cell_rect(*cell)
+        return (x+x1)/2, (y+y1)/2
+
+    def _draw_clue_overlay(self, clues):
+        for clue in clues:
+            self._draw_clue(clue)
+        if self.editing_clues:
+            if len(self.clue_path) > 1 and self.clue_tool.get() != "Killer cage":
+                points = [v for cell in self.clue_path for v in self._clue_center(cell)]
+                self.canvas.create_line(*points, fill="#eef0ff", dash=(3, 4), width=2)
+            for i, cell in enumerate(self.clue_path, 1):
+                x,y = self._clue_center(cell)
+                self.canvas.create_text(x+13,y-13,text=str(i),fill="#f2e3a2",
+                                        font=("Segoe UI", 8))
+
+    def _draw_clue(self, clue):
         cv = self.canvas
         k, cells = clue.kind, clue.cells
-        points = [self.center(cell) for cell in cells]
+        points = [self._clue_center(cell) for cell in cells]
         x,y = points[0]
         if k in LINE_COLORS:
             cv.create_line(*(v for point in points for v in point), fill=LINE_COLORS[k],
@@ -306,8 +201,8 @@ class VariantEditor(tk.Toplevel):
         elif k == "cage":
             occupied = set(cells)
             for r,c in cells:
-                x,y = PAD+c*SIZE,PAD+r*SIZE
-                e = SIZE-3
+                x,y,x1,_ = self._cell_rect(r,c)
+                e = x1-x-3
                 for neighbor, coords in [
                     ((r-1,c), (x+3,y+3,x+e,y+3)),
                     ((r+1,c), (x+3,y+e,x+e,y+e)),
@@ -317,5 +212,6 @@ class VariantEditor(tk.Toplevel):
                     if neighbor not in occupied:
                         cv.create_line(*coords,fill="#e4d4a5",dash=(3,2))
             r,c = min(cells)
-            cv.create_text(PAD+c*SIZE+5,PAD+r*SIZE+5,text=str(clue.total),
+            x,y,_,_ = self._cell_rect(r,c)
+            cv.create_text(x+5,y+5,text=str(clue.total),
                            anchor="nw",font=("Segoe UI",8),fill="#f4dd9f")
