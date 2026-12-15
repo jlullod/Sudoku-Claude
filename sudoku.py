@@ -562,6 +562,7 @@ class SudokuApp(tk.Tk):
     def undo(self):
         if not self.undo_stack:
             return
+        was_solved = self.board == self.solution
         self.redo_stack.append((
             copy.deepcopy(self.board),
             copy.deepcopy(self.corner_marks),
@@ -571,12 +572,14 @@ class SudokuApp(tk.Tk):
         ))
         (self.board, self.corner_marks, self.center_marks,
          self.cell_colors, self.candidate_colors) = self.undo_stack.pop()
+        self._sync_history_completion(was_solved)
         self._update_num_btns()
         self._redraw()
 
     def redo(self):
         if not self.redo_stack:
             return
+        was_solved = self.board == self.solution
         self.undo_stack.append((
             copy.deepcopy(self.board),
             copy.deepcopy(self.corner_marks),
@@ -586,8 +589,20 @@ class SudokuApp(tk.Tk):
         ))
         (self.board, self.corner_marks, self.center_marks,
          self.cell_colors, self.candidate_colors) = self.redo_stack.pop()
+        self._sync_history_completion(was_solved)
         self._update_num_btns()
         self._redraw()
+
+    def _sync_history_completion(self, was_solved):
+        """Keep timer and completion status consistent across history changes."""
+        is_solved = self.board == self.solution
+        if is_solved and not was_solved:
+            self._stop_timer()
+            self.status_lbl.config(text="Puzzle completed.", fg=SEC_FG)
+        elif was_solved and not is_solved:
+            self.status_lbl.config(text="", fg=SEC_FG)
+            if self._timer_job is None:
+                self._update_timer()
 
     def input_number(self, n):
         if not self.selected:
@@ -671,12 +686,16 @@ class SudokuApp(tk.Tk):
             self._check_win()
 
     def solve_puzzle(self):
+        if self.board == self.solution:
+            return
+        self._snapshot()
         for r in range(9):
             for c in range(9):
                 self.board[r][c] = self.solution[r][c]
+                self.corner_marks[r][c].clear()
+                self.center_marks[r][c].clear()
         self._prune_candidate_colors()
-        if self._timer_job:
-            self.after_cancel(self._timer_job)
+        self._stop_timer()
         self.status_lbl.config(text="Puzzle solved automatically.", fg=SEC_FG)
         self._update_num_btns()
         self._redraw()
@@ -686,8 +705,7 @@ class SudokuApp(tk.Tk):
             for c in range(9):
                 if self.board[r][c] != self.solution[r][c]:
                     return
-        if self._timer_job:
-            self.after_cancel(self._timer_job)
+        self._stop_timer()
         m, s = divmod(self.timer_sec, 60)
         time_str = f"{m}m {s}s" if m else f"{s}s"
         messagebox.showinfo("Congratulations!",
@@ -695,9 +713,13 @@ class SudokuApp(tk.Tk):
 
     # ─── Timer ─────────────────────────────────────────────────────────────
 
-    def _reset_timer(self):
-        if self._timer_job:
+    def _stop_timer(self):
+        if self._timer_job is not None:
             self.after_cancel(self._timer_job)
+            self._timer_job = None
+
+    def _reset_timer(self):
+        self._stop_timer()
         self.timer_sec = 0
         self._update_timer()
 

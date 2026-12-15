@@ -25,6 +25,7 @@ Sudoku is a logic-based, combinatorial number placement puzzle. The objective of
 - **Clear** removes the selected cell or candidate annotation; **Clear all** removes every color annotation without changing numbers or pencil marks.
 - Undo and Redo include coloring actions. Candidate colors disappear when the corresponding marks are eliminated; cell colors remain until cleared or a new game begins.
 - A new game resets all colors.
+- **Solve** fills the puzzle and clears pencil marks and candidate colors, but preserves cell colors. Undo restores the previous board and annotations; Redo reapplies the solved board.
 
 ## Installation
 To run the Sudoku game locally:
@@ -37,6 +38,21 @@ To run the Sudoku game locally:
    cd Sudoku-Claude
    ```
 3. Follow the instructions in the repository to set up and run the game.
+
+## Tests
+Run the headless regression tests from the project directory (Python with Tkinter installed):
+
+```bash
+python -m unittest -v test_coloring
+```
+
+Run the real-widget integration tests with an available graphical display:
+
+```bash
+python -m unittest -v test_coloring_gui
+```
+
+On headless Linux, use `xvfb-run -a python3 -m unittest -v test_coloring_gui` (install Tkinter, Xvfb and xauth first). On macOS set `SUDOKU_GUI_TESTS=1` when running GUI tests from a desktop session. GitHub Actions runs both suites on pull requests and pushes to main.
 
 ## Contribution
 Feel free to contribute by creating issues or pull requests. Make sure to follow the contribution guidelines provided in the repository.
