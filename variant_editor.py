@@ -2,10 +2,12 @@
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-from sudoku_variants import Clue, LABELS, violations
+from sudoku_variants import Clue, LABELS, invalid_pencil_marks, violations
 
 TOOLS = {label: key for key, label in LABELS.items()}
 LINE_COLORS = {"renban": "#bd71ea", "entropy": "#ecaa65", "whispers": "#59b783"}
+NOTE_FG = '#ccdeff'
+INVALID_NOTE_FG = '#ff858c'
 SIZE = 50
 PAD = 12
 EDGE = PAD + 9 * SIZE
@@ -239,6 +241,7 @@ class VariantEditor(tk.Toplevel):
         cv = self.canvas
         cv.delete("all")
         board = self.givens if self.editing else self.board
+        invalid = {} if self.editing else invalid_pencil_marks(board, self.notes, self.clues)
         selected = self.clue_list.curselection()
         clue_cells = set(self.clues[selected[0]].cells) if selected else set()
         for r in range(9):
@@ -267,8 +270,14 @@ class VariantEditor(tk.Toplevel):
                     cv.create_text(*xy,text=str(val),font=("Segoe UI",19,"bold"),
                                    fill="#ffffff" if self.givens[r][c] else "#a6d8ff")
                 elif not self.editing and (r,c) in self.notes:
-                    cv.create_text(*xy,text="".join(map(str, sorted(self.notes[r,c]))),
-                                   font=("Segoe UI",9),fill="#ccdeff",width=44)
+                    x, y = xy
+                    rejected = invalid.get((r, c), ())
+                    for digit in sorted(self.notes[r, c]):
+                        slot_r, slot_c = divmod(digit - 1, 3)
+                        cv.create_text(x + (slot_c-1)*12, y + (slot_r-1)*12,
+                                       text=str(digit), font=("Segoe UI", 9),
+                                       fill=INVALID_NOTE_FG if digit in rejected else NOTE_FG,
+                                       tags=("pencil-mark",))
         if self.editing:
             for i,cell in enumerate(self.path,1):
                 x,y = self.center(cell)
