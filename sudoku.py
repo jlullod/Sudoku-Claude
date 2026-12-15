@@ -3,6 +3,11 @@ from tkinter import messagebox
 import random
 import time
 import copy
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+SESSION_PATH = Path.home() / '.sudoku-claude' / 'session.json'
 
 # ─── Sudoku Logic ─────────────────────────────────────────────────────────────
 
@@ -151,7 +156,9 @@ class SudokuApp(tk.Tk):
         self._drag_last_cell = None
 
         self._build_ui()
-        self.new_game()
+        self.protocol('WM_DELETE_WINDOW', self._close_game)
+        if not self._restore_game():
+            self.new_game()
 
     # ─── UI Construction ───────────────────────────────────────────────────
 
@@ -462,6 +469,7 @@ class SudokuApp(tk.Tk):
         self.status_lbl.config(text="Generating puzzle…")
         self.update()
         diff = self.diff_var.get()
+        self.game_difficulty = diff
         self.puzzle, self.solution = make_puzzle(diff)
         self.board         = [row[:] for row in self.puzzle]
         self.corner_marks  = [[set() for _ in range(9)] for _ in range(9)]
@@ -712,6 +720,122 @@ class SudokuApp(tk.Tk):
                             f"You solved the puzzle!\n\nTime: {time_str}")
 
     # ─── Timer ─────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _session_matrix(value, decode):
+        if not isinstance(value, list) or len(value) != 9 or any(
+                not isinstance(row, list) or len(row) != 9 for row in value):
+            raise ValueError("Expected a 9 by 9 grid")
+        return [[decode(cell) for cell in row] for row in value]
+
+    @staticmethod
+    def _session_digit(value, low=0):
+        if type(value) is not int or not low <= value <= 9:
+            raise ValueError("Invalid digit")
+        return value
+
+    @staticmethod
+    def _session_color(value):
+        if value is not None and value not in ANNOTATION_COLORS:
+            raise ValueError("Invalid color")
+        return value
+
+    @classmethod
+    def _decode_snapshot(cls, snapshot):
+        def marks(values):
+            if not isinstance(values, list):
+                raise ValueError("Invalid pencil marks")
+            return {cls._session_digit(v, 1) for v in values}
+
+        def candidate_colors(values):
+            if not isinstance(values, dict):
+                raise ValueError("Invalid candidate colors")
+            return {cls._session_digit(int(k), 1): cls._session_color(v)
+                    for k, v in values.items() if v is not None}
+
+        board, corner, center, colors, candidates = snapshot
+        return tuple(cls._session_matrix(field, decode) for field, decode in zip(
+            (board, corner, center, colors, candidates),
+            (cls._session_digit, marks, marks, cls._session_color, candidate_colors)))
+
+    def _save_game(self):
+        path = SESSION_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        state = {
+            "version": 1,
+            "difficulty": self.game_difficulty,
+            "puzzle": self.puzzle,
+            "solution": self.solution,
+            "current": (self.board, self.corner_marks, self.center_marks,
+                        self.cell_colors, self.candidate_colors),
+            "undo": self.undo_stack[-200:],
+            "redo": self.redo_stack[-200:],
+            "timer": self.timer_sec,
+        }
+        temp = None
+        try:
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                    delete=False) as output:
+                temp = Path(output.name)
+                json.dump(state, output, default=sorted, separators=(',', ':'))
+            temp.replace(path)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+
+    def _restore_game(self):
+        try:
+            with SESSION_PATH.open(encoding='utf-8') as source:
+                saved = json.load(source)
+            if saved["version"] != 1:
+                return False
+            difficulty = saved["difficulty"]
+            timer = saved["timer"]
+            if difficulty not in ("Easy", "Medium", "Hard", "Expert") or (
+                    type(timer) is not int or timer < 0):
+                return False
+            puzzle = self._session_matrix(saved["puzzle"], self._session_digit)
+            solution = self._session_matrix(saved["solution"],
+                                            lambda n: self._session_digit(n, 1))
+            present = self._decode_snapshot(saved["current"])
+            undo = [self._decode_snapshot(x) for x in saved["undo"][-200:]]
+            redo = [self._decode_snapshot(x) for x in saved["redo"][-200:]]
+            if any(puzzle[r][c] and (puzzle[r][c] != solution[r][c] or
+                   any(x[0][r][c] != puzzle[r][c] for x in [present] + undo + redo))
+                   for r in range(9) for c in range(9)):
+                return False
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            return False
+
+        self.puzzle, self.solution = puzzle, solution
+        (self.board, self.corner_marks, self.center_marks,
+         self.cell_colors, self.candidate_colors) = present
+        self.undo_stack, self.redo_stack = undo, redo
+        self.game_difficulty = difficulty
+        self.diff_var.set(difficulty)
+        self._stop_timer()
+        self.timer_sec = timer
+        m, s = divmod(max(0, timer - 1), 60)
+        self.timer_lbl.config(text=f"{m}:{s:02d}")
+        solved = self.board == self.solution
+        self.status_lbl.config(text="Puzzle completed." if solved else "Game resumed",
+                               fg=SEC_FG)
+        if not solved:
+            self._timer_job = self.after(1000, self._update_timer)
+        self._update_num_btns()
+        self._redraw()
+        return True
+
+    def _close_game(self):
+        try:
+            self._save_game()
+        except OSError:
+            if not messagebox.askyesno("Could not save",
+                                       "Could not save your Sudoku. Close anyway?",
+                                       parent=self):
+                return
+        self._stop_timer()
+        self.destroy()
 
     def _stop_timer(self):
         if self._timer_job is not None:

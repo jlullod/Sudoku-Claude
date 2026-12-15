@@ -27,6 +27,10 @@ Sudoku is a logic-based, combinatorial number placement puzzle. The objective of
 - A new game resets all colors.
 - **Solve** fills the puzzle and clears pencil marks and candidate colors, but preserves cell colors. Undo restores the previous board and annotations; Redo reapplies the solved board.
 
+## Save and resume
+
+Close the window normally to save the current game on this computer. Launch Sudoku again to resume the same puzzle with your entries, pencil marks, colors, timer, and up to the last 200 entries in each undo/redo stack. Time with the app closed does not count. New Game starts a different puzzle. The app keeps one local save and does not sync between devices.
+
 ## Installation
 To run the Sudoku game locally:
 1. Clone the repository:
