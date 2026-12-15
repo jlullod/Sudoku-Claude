@@ -18,14 +18,11 @@ Sudoku is a logic-based, combinatorial number placement puzzle. The objective of
 ## Features
 - **Level of Difficulty**: Puzzles can range from easy to difficult, providing challenges for players of all skill levels.
 
-## Coloring
-- Select one or more cells, using the existing click, drag, Ctrl-click or Shift-click controls.
-- Choose **Cell** in the Color menu and click one of the six color buttons to shade the selected cells.
-- Choose **Candidate**, select a digit (1–9), and click a color to annotate that digit wherever it is already pencil-marked in the selected cells. Corner and center marks for the same digit share its color.
-- **Clear** removes the selected cell or candidate annotation; **Clear all** removes every color annotation without changing numbers or pencil marks.
-- Undo and Redo include coloring actions. Candidate colors disappear when the corresponding marks are eliminated; cell colors remain until cleared or a new game begins.
-- A new game resets all colors.
-- **Solve** fills the puzzle and clears pencil marks and candidate colors, but preserves cell colors. Undo restores the previous board and annotations; Redo reapplies the solved board.
+## Cell coloring and pencil marks
+- Select one or more cells and use the palette to color their backgrounds.
+- Clear and Clear all remove cell colors without changing digits or pencil marks.
+- Corner and center pencil marks stay visible and turn red when placed digits or active clues rule them out.
+- A normal window close saves your board, clues, marks, colors, timer, and up to 200 undo/redo entries in each direction. Reopen Sudoku to continue. Only one game is saved locally.
 
 ## Installation
 To run the Sudoku game locally:
@@ -67,9 +64,9 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## Contact
 For any queries or feedback, please open an issue in this repository or contact the maintainer.
 
-## Variant Sudoku workspace
+## Variant clues on the main board
 
-Click **Variants** in the main window. In **Given digits** mode, click a cell and type its starting digit. To build a clue, choose its tool, click its cells in order, then click **Add clue**. For an arrow, pick the bulb first. For a cage, enter its sum when prompted. Select a clue from the list to highlight its cells or remove it. **Play** locks the givens; enter digits or pencil marks, then use **Check puzzle** for feedback. Pencil marks turn red when the current entries or variant clues rule them out. Marks stay visible and return to their usual color when the conflict goes away. Undo and redo cover player edits.
+Choose **Edit Clues** above the board. Keep the current givens or choose **Blank** to draft from scratch. In **Given digits** mode, click a cell and type a given or erase it. To draw a clue, choose its tool, then click its cells in order and choose **Add**. For an arrow, pick the bulb first. For a cage, enter its sum. **Apply & Play** commits the edits on the same board. **Cancel** leaves the current game untouched. Changing the givens starts a new game; changing only clues keeps your play entries. Use **Check** to validate all placed digits against the active rules.
 
 | Clue | Rule |
 | --- | --- |
@@ -81,4 +78,4 @@ Click **Variants** in the main window. In **Given digits** mode, click a cell an
 | German whispers | Neighboring digits on the line differ by at least five. |
 | Even square / odd circle | The marked cell must have the indicated parity. |
 
-Classic row, column and box rules apply too. The variant window is separate from the classic game and its puzzles are kept only for the current session. Check tests the stated rules; it does not prove uniqueness. No URL import, variant generator, or automatic variant solving is included.
+Classic row, column and box rules still apply. A custom puzzle uses the same coloring, marks, timer, history and local save as a generated puzzle. Check does not prove uniqueness; URL import, variant generation and automatic variant solving are not included.
