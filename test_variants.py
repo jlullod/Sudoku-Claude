@@ -1,6 +1,6 @@
 import unittest
 
-from sudoku_variants import Clue, violations
+from sudoku_variants import Clue, invalid_pencil_marks, violations
 
 
 def grid(cells, values):
@@ -89,3 +89,28 @@ class VariantRulesTests(unittest.TestCase):
                  Clue("arrow", ((0,4),(0,3),(1,2))), Clue("even", ((0,1),))]
         self.assertEqual(violations(board, clues[:2] + clues[3:]), set())
         self.assertTrue(violations(board, clues))
+
+    def test_pencil_marks_check_row_column_box_without_erasing(self):
+        board = grid(((4,0),(0,4),(3,3),(8,8)), [2,3,4,8])
+        notes = {(4,4): frozenset((2,3,4,5,8))}
+        self.assertEqual(invalid_pencil_marks(board, notes), {(4,4): {2,3,4}})
+        self.assertEqual(notes[(4,4)], {2,3,4,5,8})
+        self.assertEqual(board[4][4], 0)
+        board[4][0] = 0
+        self.assertEqual(invalid_pencil_marks(board, notes), {(4,4): {3,4}})
+
+    def test_pencil_marks_check_variant_clues_without_mutating_board(self):
+        board = grid(((0,0),(1,3)), [5,2])
+        notes = {(0,1): {4,6,8}, (1,4): {2,5,6}, (8,8): {2,3}}
+        clues = [Clue("white", ((0,0),(0,1))),
+                 Clue("cage", ((1,3),(1,4)), 7),
+                 Clue("odd", ((8,8),))]
+        self.assertEqual(invalid_pencil_marks(board, notes, clues),
+                         {(0,1): {8}, (1,4): {2,6}, (8,8): {2}})
+        self.assertEqual(board, grid(((0,0),(1,3)), [5,2]))
+
+    def test_already_broken_clue_does_not_reject_every_note(self):
+        board = grid(((0,0),(0,1)), [1,2])
+        clue = Clue("whispers", ((0,0),(0,1),(0,2)))
+        self.assertFalse(clue.accepts(board))
+        self.assertEqual(invalid_pencil_marks(board, {(0,2): {3,9}}, [clue]), {})
