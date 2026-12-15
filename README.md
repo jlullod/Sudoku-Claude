@@ -69,7 +69,7 @@ For any queries or feedback, please open an issue in this repository or contact 
 
 ## Variant Sudoku workspace
 
-Click **Variants** in the main window. In **Given digits** mode, click a cell and type its starting digit. To build a clue, choose its tool, click its cells in order, then click **Add clue**. For an arrow, pick the bulb first. For a cage, enter its sum when prompted. Select a clue from the list to highlight its cells or remove it. **Play** locks the givens; enter digits or pencil marks, then use **Check puzzle** for feedback. Undo and redo cover player edits.
+Click **Variants** in the main window. In **Given digits** mode, click a cell and type its starting digit. To build a clue, choose its tool, click its cells in order, then click **Add clue**. For an arrow, pick the bulb first. For a cage, enter its sum when prompted. Select a clue from the list to highlight its cells or remove it. **Play** locks the givens; enter digits or pencil marks, then use **Check puzzle** for feedback. Pencil marks turn red when the current entries or variant clues rule them out. Marks stay visible and return to their usual color when the conflict goes away. Undo and redo cover player edits.
 
 | Clue | Rule |
 | --- | --- |
