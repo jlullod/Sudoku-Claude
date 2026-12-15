@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from sudoku import SudokuApp
-from variant_editor import VariantEditor
+from variant_editor import INVALID_NOTE_FG, NOTE_FG, VariantEditor
 
 
 @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt" or
@@ -47,3 +47,29 @@ class VariantGuiTests(unittest.TestCase):
         editor.check_button.invoke()
         self.assertIn("incomplete", editor.status.get())
         self.assertEqual(app.board, [[0]*9 for _ in range(9)])
+
+    def test_pencil_redraw_after_entry_undo_and_redo(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        editor = VariantEditor(root)
+        editor.play_button.invoke()
+
+        def colors():
+            cv = editor.canvas
+            return {cv.itemcget(i, "text"): cv.itemcget(i, "fill")
+                    for i in cv.find_withtag("pencil-mark")}
+
+        editor.active = (0,0)
+        editor.note_button.invoke()
+        editor.enter_digit(2)
+        editor.enter_digit(7)
+        self.assertEqual(colors(), {"2": NOTE_FG, "7": NOTE_FG})
+        editor.note_button.invoke()
+        editor.active = (0,5)
+        editor.enter_digit(2)
+        self.assertEqual(colors(), {"2": INVALID_NOTE_FG, "7": NOTE_FG})
+        self.assertEqual(editor.notes[(0,0)], {2,7})
+        editor.undo()
+        self.assertEqual(colors(), {"2": NOTE_FG, "7": NOTE_FG})
+        editor.redo()
+        self.assertEqual(colors(), {"2": INVALID_NOTE_FG, "7": NOTE_FG})
